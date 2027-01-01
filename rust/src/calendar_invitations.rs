@@ -147,6 +147,7 @@ async fn draft_action(
         ));
     }
     if row["revision"] != body.revision
+        || !row["purged"].is_null()
         || row["payload"]["_closed"] == true
         || row["payload"]["_trashed"] == true && body.method != "CANCEL"
     {

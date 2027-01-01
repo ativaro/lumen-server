@@ -401,6 +401,7 @@ img.ProseMirror-separator {
 .note-recovery header, .note-recovery h2, .note-recovery-error { display: flex; align-items: center; gap: .65rem; }
 .note-recovery header, .note-recovery-error { justify-content: space-between; }
 .note-recovery h2 { margin: 0; }
+.note-recovery-empty { margin-left: auto; }
 .note-recovery header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
 .note-recovery-body { display: grid; grid-template-columns: minmax(12rem, 2fr) minmax(0, 3fr); gap: 1.25rem; margin-top: 1rem; }
 .note-recovery-body nav { display: grid; align-content: start; gap: .25rem; }
@@ -413,3 +414,7 @@ img.ProseMirror-separator {
   .note-recovery-body { grid-template-columns: 1fr; }
   .note-recovery-body nav { max-height: 25dvh; overflow: auto; }
 }
+.knowledge-system h3 { margin: 0 0 4px; }
+.knowledge-system ul { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; padding: 0; list-style: none; }
+.knowledge-system a { text-decoration: underline; text-underline-offset: 3px; }
+.knowledge-system small { color: var(--muted); }

@@ -627,6 +627,12 @@ def lock_for_lumen(who, title, chat, read=True):
     return note
 
 
+def named(references):
+    """Without the ids a receipt is found by once the thing is deleted for good."""
+    assert all(len(row["things"]) == 1 for row in references)
+    return [{key: value for key, value in row.items() if key != "things"} for row in references]
+
+
 def test_lumen_reads_what_is_let_be_read_and_a_note_locked_for_lumen_in_that_chat_only(people):
     anna, ben, _ = people
     chat, other = group(anna, ben), group(ben, anna, name="Küche")
@@ -636,7 +642,7 @@ def test_lumen_reads_what_is_let_be_read_and_a_note_locked_for_lumen_in_that_cha
     # Asked in this chat, the others reading along or for oneself: named with number and place, and read.
     here = asked(ben, chat, "@Lumen was steht da?")
     [(number, references)] = lent(here, chat)
-    assert references == [dict(item=1, kind="note", title="Gesperrt")]
+    assert named(references) == [dict(item=1, kind="note", title="Gesperrt")]
     got = tool_dispatch.invoke(here, "lumen_chat_read", dict(chat=chat, number=number, item=1))
     assert (got["title"], got["text"], got["kind"], got["number"], got["item"]) == ("Gesperrt", "Nur dort", "note", number, 1)
     assert lent(claimed(ok(asks_alone(ben, chat, "Was steht da?"))["task"]), chat) == [(number, references)]
@@ -660,7 +666,7 @@ def test_lumen_reads_what_is_let_be_read_and_a_note_locked_for_lumen_in_that_cha
         text="", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind="note", id=open_note["id"], read=True)])))
     elsewhere = running_task(ben.account, tools_enabled=True)
     [(second, references)] = lent(elsewhere, chat)
-    assert references == [dict(item=1, kind="note", title="Offen")]
+    assert named(references) == [dict(item=1, kind="note", title="Offen")]
     assert tool_dispatch.invoke(elsewhere, "lumen_chat_read", dict(chat=chat, number=second, item=1))["text"] == "Für alle"
 
 
@@ -678,7 +684,7 @@ def test_lumen_reads_every_kind_that_is_let_be_read(inbox_target, people):
         wanted.append((kind, title, words, fields))
     here = asked(ben, chat, "@Lumen was steht da?")
     rows = lent(here, chat)
-    assert [references for _, references in rows] == [[dict(item=1, kind=kind, title=title)] for kind, title, _, _ in wanted]
+    assert [named(references) for _, references in rows] == [[dict(item=1, kind=kind, title=title)] for kind, title, _, _ in wanted]
     for (number, _), (kind, title, words, fields) in zip(rows, wanted):
         got = tool_dispatch.invoke(here, "lumen_chat_read", dict(chat=chat, number=number, item=1))
         assert (got["kind"], got["title"], got["number"], got["item"]) == (kind, title, number, 1), got
@@ -1444,3 +1450,21 @@ def test_batch_filenames_with_guests_are_checked_when_asking(people, guests):
         text="@Lumen?", key=str(uuid.uuid4()), lumen="@Lumen?", lumen_files=["A.txt", "B.txt"])))
     task, = turns(anna)
     assert all((name in task["prompt"]) == (not guests) for name in ("A.txt", "B.txt"))
+
+
+def test_what_a_run_read_of_a_lent_note_goes_with_it(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    thing = ok(anna.client.post("/api/documents", json=dict(kind="note", title="zebraaddress", body="words", ai_allowed=True,
+                                                            operation_id=str(uuid.uuid4()))))
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="look", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind="note", id=thing["id"], read=True)])))
+    task = running_task(anna.account, tools_enabled=True)
+    assert "zebraaddress" in json.dumps(tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat)))
+    ok(anna.client.delete("/api/documents/" + thing["id"], params=dict(revision=thing["revision"])))
+    review = ok(anna.client.post("/api/trash/notes", json=dict(all=True)))
+    ok(anna.client.post("/api/trash/notes", json=dict(ids=[i["id"] for i in review["items"]],
+                                                       confirmation=review["confirmation"])))
+    with connection() as db:
+        kept = db.execute("SELECT result::text t FROM assistant_tool_calls WHERE task_id=%s", (task["id"],)).fetchone()["t"]
+    assert "zebraaddress" not in kept and "readable" in kept

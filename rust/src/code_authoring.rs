@@ -327,7 +327,7 @@ async fn admit(
     if item["archived"] == true {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Archivierte Einträge können nicht ausgeführt werden.",
+            "Einträge im Papierkorb können nicht ausgeführt werden.",
         ));
     }
     if matches!(item["kind"].as_str(), Some("code" | "app")) {

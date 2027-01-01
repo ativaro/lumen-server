@@ -72,7 +72,7 @@ fn version(item: &Value) -> Option<i64> {
 }
 pub async fn record(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT to_jsonb(e) FROM code_library e WHERE id=$1")
+        sqlx::query_scalar("SELECT to_jsonb(e) FROM code_library e WHERE id=$1 AND purged IS NULL")
             .bind(id)
             .fetch_optional(tx.connection())
             .await?;
@@ -262,6 +262,9 @@ async fn admit(
     if !(1..=i64::from(i32::MAX)).contains(&body.revision)
         || body.input.contains('\0')
         || !(1..=80).contains(&body.idempotency_key.chars().count())
+        // `pt:<task>:` marks the runs of a project's task (`project_code`): deleting the task waits for them and
+        // empties them, so no caller may choose it.
+        || body.idempotency_key.starts_with("pt:")
     {
         return Err(invalid());
     }

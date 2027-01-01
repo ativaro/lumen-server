@@ -785,12 +785,12 @@ pub async fn from_task(
     Ok(Json(row))
 }
 
-/// Archiving or rebinding waits until no task or block run of the entry is open.
-async fn check_archive(
+/// Whether a task or block run of the entry, or of its routine, is open.
+pub(crate) async fn busy(
     tx: &mut RequestTransaction,
     item: &Value,
     proposed: &Map<String, Value>,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let id = identity(item["id"].as_str().unwrap_or(""))?;
     let mut bound = [
         item["definition"]["routine_id"].as_str().map(str::to_owned),
@@ -812,7 +812,16 @@ async fn check_archive(
         .map_err(|_| invalid())?;
     let active: bool = sqlx::query_scalar("WITH RECURSIVE referenced(id) AS (SELECT id FROM tasks WHERE (id=$1 OR (actor_id=lumen_uid() AND (idempotency_key LIKE ANY($2) OR EXISTS(SELECT 1 FROM code_block_runs b WHERE b.entry_id=$3 AND tasks.idempotency_key LIKE 'block:'||b.id||':%'))) OR routine_id::text=ANY($4) OR id::text IN (SELECT s->>'task_id' FROM code_block_runs b,LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=$3)) UNION SELECT t.id FROM tasks t JOIN referenced r ON t.rerun_of=r.id) SELECT EXISTS(SELECT 1 FROM tasks t JOIN referenced r ON r.id=t.id WHERE t.state IN ('queued','running','waiting_approval','waiting_device','device_running','pause_requested')) OR EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$3 AND state IN ('running','waiting_approval'))")
         .bind(last).bind(&prefixes).bind(id).bind(&bound).fetch_one(tx.connection()).await?;
-    if active {
+    Ok(active)
+}
+
+/// Archiving or rebinding waits until no task or block run of the entry is open.
+async fn check_archive(
+    tx: &mut RequestTransaction,
+    item: &Value,
+    proposed: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    if busy(tx, item, proposed).await? {
         return Err(conflict(
             "Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.",
         ));
@@ -916,6 +925,9 @@ pub(crate) async fn edit_in(
                 "Der Ablaufstatus hat sich geändert. Bitte neu laden.",
             ));
         }
+    }
+    if !old["purged"].is_null() {
+        return Err(conflict("Der Eintrag wurde endgültig gelöscht."));
     }
     if old["kind"] != body.kind.as_str() {
         return Err(rejected("Die Eintragsart bleibt erhalten."));

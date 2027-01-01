@@ -322,7 +322,11 @@ async fn save(
     Ok(file)
 }
 
-async fn changed(tx: &mut RequestTransaction, id: Uuid, revision: &Value) -> Result<(), ApiError> {
+pub(crate) async fn changed(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: &Value,
+) -> Result<(), ApiError> {
     let owner = Owner(tx.session.id, None);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(owner.key())

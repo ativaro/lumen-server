@@ -41,22 +41,26 @@ inventory cursors. Copies already downloaded cannot be recalled.
 
 ## Deleting files for good
 
-In the browser, open **Drive → Trash**. Until you confirm, you can
-restore the files.
+Open **Drive → Trash** in the browser. Until you confirm, you can restore the
+files. The Photos window of a connected desktop empties the photo trash the same
+way. Deleting for good is your own act: never a task, a paired program or MCP.
 
 - For one file, choose **Delete for good** in the file’s menu. You also find
   the same action in the file’s detail view and after selecting several files.
-- **Empty trash** covers your whole personal trash,
-  including the folders in it, even during a search or on further
-  pages. Projects, photo libraries and other people’s content are kept.
+- **Empty trash** covers your whole personal trash and that of the
+  projects you manage, including the folders in it, even during a search or on
+  further pages. Entries of a project say which project. Photo libraries and
+  other people’s content are kept.
 - Check the names, the number of versions and the affected direct shares. Only
   **Delete for good** removes all listed versions irreversibly
   from Drive. With **Cancel**, the close button or Escape, everything stays.
 
 If the confirmed set changes, you check the list again. An entry that is still
 needed, such as a file with read marks, can block the whole
-action. Then select the remaining files one by one. Direct
-shares of deleted entries are dropped. The rights on remaining
+action. Then select the remaining files one by one. When you empty the trash and
+such an entry belongs to a project, that project’s trash stays and is named, and
+the rest is deleted. Direct shares of deleted entries are dropped, in a project
+also those other members gave. The rights on remaining
 parent folders do not change because of this.
 
 The server cleans up unused data later. Other references to the same
@@ -66,7 +70,7 @@ backups are not deleted by this action.
 ### What happens to connected folders
 
 From Lumen Desktop 1.2.0-270, the sync can confirm a permanent deletion
-in your own account. It moves an unchanged copy to
+in your own account and in your projects. It moves an unchanged copy to
 `.lumen-drive/history` in the connected folder. Files you edited or
 moved locally are kept. Other files keep syncing.
 

@@ -107,9 +107,9 @@ pub async fn optional(
     write: bool,
 ) -> Result<Option<Value>, ApiError> {
     let query = if write {
-        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1 FOR UPDATE"
+        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1 AND purged IS NULL FOR UPDATE"
     } else {
-        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1"
+        "SELECT to_jsonb(d) FROM mail_drafts d WHERE id=$1 AND purged IS NULL"
     };
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(query)
         .bind(id)
@@ -162,7 +162,7 @@ pub async fn list(
     } else {
         None
     };
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'account_id',account_id,'recipients',recipients,'subject',subject,'state',CASE WHEN overdue THEN 'uncertain' ELSE state END,'revision',revision,'created',created,'expires',expires,'scheduled_at',scheduled_at,'detail',CASE WHEN overdue THEN $3 ELSE detail END,'details',details-ARRAY['body_html','forwarded','recipient_text']) FROM mail_drafts CROSS JOIN LATERAL (SELECT state='sending' AND started<now()-interval '2 minutes' AS overdue) status WHERE ($1::uuid IS NULL OR (created,id)<($2::text::timestamptz,$1)) ORDER BY created DESC,id DESC LIMIT 100")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'account_id',account_id,'recipients',recipients,'subject',subject,'state',CASE WHEN overdue THEN 'uncertain' ELSE state END,'revision',revision,'created',created,'expires',expires,'scheduled_at',scheduled_at,'detail',CASE WHEN overdue THEN $3 ELSE detail END,'details',details-ARRAY['body_html','forwarded','recipient_text']) FROM mail_drafts CROSS JOIN LATERAL (SELECT state='sending' AND started<now()-interval '2 minutes' AS overdue) status WHERE purged IS NULL AND ($1::uuid IS NULL OR (created,id)<($2::text::timestamptz,$1)) ORDER BY created DESC,id DESC LIMIT 100")
         .bind(page.before).bind(before).bind(UNCERTAIN).fetch_all(tx.connection()).await?;
     let values = rows
         .into_iter()

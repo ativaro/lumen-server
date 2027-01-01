@@ -1466,7 +1466,7 @@ async fn read(
             *elsewhere = Some((sender, key.clone()));
         }
         let mut found = json!({"chat": chat, "number": number, "item": item, "kind": chat_links::told(&key.0), "title": thing["title"],
-            "fields": thing["fields"], "text": thing["text"], "updated": thing["updated"]});
+            "fields": thing["fields"], "text": thing["text"], "updated": thing["updated"], "things": [key.1]});
         // A note this run may change there is named, for `lumen_notes_read` and `lumen_notes_propose_edit`.
         if key.0 == "note"
             && let Some(task) = task
@@ -1554,7 +1554,7 @@ async fn read(
                     rows.len() - 1
                 }
             };
-            for field in ["item", "kind", "title"] {
+            for field in ["item", "kind", "title", "things"] {
                 rows[at].1.0[field] = hit.found[field].clone();
             }
         }

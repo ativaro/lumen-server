@@ -705,7 +705,69 @@ pub(crate) async fn notes(
     tx: &mut RequestTransaction,
     system: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
-    load_notes(tx, system, false).await
+    load_notes(tx, system, false, false).await
+}
+
+/// Whether this session can open the Infrastructure app at all.
+fn opens_app(tx: &RequestTransaction) -> bool {
+    tx.session.device == Device::Browser || tx.session.capabilities.iter().any(|v| v == "services")
+}
+
+/// The notes the app keeps as tasks, by the same reading it shows them with. Notes does not list
+/// them; for a session that cannot open the app there are none, so nothing is listed nowhere.
+pub async fn task_notes(tx: &mut RequestTransaction) -> Result<Vec<Uuid>, ApiError> {
+    if !opens_app(tx) {
+        return Ok(vec![]);
+    }
+    let rows = load_notes(tx, None, false, true).await?;
+    let ids = |kind: &str| -> std::collections::BTreeSet<Uuid> {
+        rows.iter()
+            .filter(|row| row["kind"] == kind)
+            .filter_map(|row| row["id"].as_str()?.parse().ok())
+            .collect()
+    };
+    // A system's own note stays in Notes, also where it names another system in a section.
+    // The report of a Störfall stays in Notes, whatever its headings say: the app only links to it.
+    let reports: Vec<Uuid> = sqlx::query_scalar("SELECT note_id FROM infrastructure_incidents WHERE user_id=lumen_uid() AND note_id IS NOT NULL")
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(ids("guide")
+        .difference(&ids("profile"))
+        .filter(|id| !reports.contains(id))
+        .copied()
+        .collect())
+}
+
+/// `GET /api/documents/{identity}/system`: for the owner of the system whose note this is, the
+/// system and its tasks as the app shows them now; `null` for every other note and person.
+pub async fn of_note(
+    State(db): State<Database>,
+    Path(note): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::GET, Scope::Area("notes"))
+        .await?;
+    let system: Option<(Uuid, String)> = if opens_app(&tx) {
+        sqlx::query_as("SELECT s.id,s.name FROM infrastructure_systems s JOIN documents d ON d.id=s.note_id AND d.kind='note' AND NOT d.deleted WHERE s.user_id=lumen_uid() AND s.note_id=$1 AND s.collection=$2 ORDER BY s.name LIMIT 1")
+            .bind(note)
+            .bind(COLLECTION)
+            .fetch_optional(tx.connection())
+            .await?
+    } else {
+        None
+    };
+    let Some((id, name)) = system else {
+        return Ok(Json(Value::Null));
+    };
+    let tasks: Vec<Value> = notes(&mut tx, Some(id))
+        .await?
+        .into_iter()
+        .filter(|row| row["kind"] == "guide")
+        .map(|row| json!({"id":row["id"],"name":row["name"],"state":row["state"]}))
+        .collect();
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"name":name,"tasks":tasks})))
 }
 
 /// Carry the note's origin alongside the exact lines that may go into a new prompt.
@@ -714,14 +776,17 @@ pub(crate) async fn load_notes(
     tx: &mut RequestTransaction,
     system: Option<Uuid>,
     with_origin: bool,
+    // Only which note is what: no system's own note is read, whatever it names.
+    tasks_only: bool,
 ) -> Result<Vec<Value>, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
     // every note of the collection is read once per system; a table of sections if an owner ever has thousands of pairs.
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'foreign',$4::boolean AND lumen_document_foreign(d),'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'drafted',d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'approved_name',g.approved_name,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'foreign',$4::boolean AND lumen_document_foreign(d),'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',CASE WHEN s.note_id=d.id OR $5 AND EXISTS(SELECT 1 FROM infrastructure_systems o WHERE o.note_id=d.id) THEN '' ELSE d.body END,'revision',d.revision,'updated',d.updated,'drafted',NOT $5 AND d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',CASE WHEN NOT $5 THEN (SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'approved_name',g.approved_name,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id) END) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) AND (NOT $5 OR d.body ~ '(^|\\n)\\s*## ') ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
         .bind(owner)
         .bind(system)
         .bind(COLLECTION)
         .bind(with_origin)
+        .bind(tasks_only)
         .fetch_all(tx.connection())
         .await?;
     Ok(rows

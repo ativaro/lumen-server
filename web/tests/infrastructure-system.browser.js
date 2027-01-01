@@ -417,5 +417,12 @@ async (page, screenshot) => {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling in the settings");
   await shot("schmal-pruefung");
   await page.setViewportSize({width: 1440, height: 900});
+  // The link a system's note in Notes has to one of its tasks: the system opens with that task, also after a reload.
+  await page.goto(`${origin}/?app=infrastructure&system=${pve.id}&note=${steer.id}`);
+  const linked = page.getByRole("dialog", {name: "Aufgabe: Steuern"});
+  await linked.waitFor();
+  assert((await linked.getByRole("link", {name: "In Notes öffnen"}).getAttribute("href")).includes(steer.id), "The task opens in Notes from there");
+  await page.reload();
+  await linked.waitFor();
   return "ok";
 }

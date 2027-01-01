@@ -15,6 +15,7 @@ import native_worker
 import tool_dispatch
 from database import connection
 from native_worker import running_task
+from purge_search import leftovers
 from test_chat import CHATS, group, ok, send, show, withdraw
 from test_chat_guests import invite, look, stranger
 from test_chat_lumen import asked, asks, asks_alone, claimed, person, refused, turns
@@ -472,6 +473,21 @@ def test_lumen_writes_nothing_the_asking_person_could_not_write_there(rust_serve
     refused(here, "lumen_notes_read", dict(id=thing["id"]))
     assert decided(rust_server, ben, waiting_proposal).status_code == 404
     assert stored(thing["id"])["body"] == "- Milch"
+
+
+def test_what_a_run_read_of_a_lent_note_goes_when_its_owner_deletes_it_for_good(rust_server, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    thing = note(anna, title="zebraaddress", body="zebraname", ai_override=False)
+    shared(anna, chat, thing)
+    here = asked(ben, chat, "@Lumen was steht da?")
+    assert lent_note(here, chat, thing)
+    tool_dispatch.invoke(here, "lumen_notes_read", dict(id=thing["id"]))
+    assert "assistant_tool_calls.result" in leftovers("zebraaddress", "zebraname")
+    ok(anna.client.delete("/api/documents/" + thing["id"], params=dict(revision=1)))
+    review = ok(anna.client.post("/api/trash/notes", json=dict(all=True)))
+    ok(anna.client.post("/api/trash/notes", json=dict(ids=[thing["id"]], confirmation=review["confirmation"])))
+    assert leftovers("zebraaddress", "zebraname") == set()
 
 
 def test_a_guest_of_the_chat_sees_and_writes_nothing(rust_server, people):

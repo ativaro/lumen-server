@@ -4,6 +4,7 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type { Doc } from "./knowledge";
 import { splitNote } from "./note-rich-document";
+import { usePurge } from "./purge";
 
 export type RecoveryLocation = { kind: string; id: string; revision?: number };
 type Row = { id?: string; revision: number; title: string; updated: string; writer?: string; lumen?: boolean; can_write?: boolean; restorable?: boolean; body?: string };
@@ -41,6 +42,11 @@ export function NoteRecovery({ location, note, select, close, restored }: Props)
   const selected = rows.find(row => key(row) === selection);
   const preview = trash ? selected : detail?.revision === location.revision ? detail : null;
   const initialSelection = useRef(selection);
+  const purge = usePurge("notes", () => {
+    select({kind:location.kind, id:""});
+    initialSelection.current = "";
+    setPage(0); setGeneration(n => n+1);
+  });
   useEffect(() => {
     dialog.current?.showModal();
     mounted.current = true;
@@ -109,9 +115,11 @@ export function NoteRecovery({ location, note, select, close, restored }: Props)
     }
   }
   const title = tr(trash ? "Papierkorb" : "Frühere Versionen");
-  return <dialog ref={dialog} className="note-recovery" aria-labelledby="note-recovery-title"
+  return <><dialog ref={dialog} className="note-recovery" aria-labelledby="note-recovery-title"
     data-lumen-notes-busy={busy} onCancel={event => {event.preventDefault(); if (!busy) close();}}>
     <header><h2 id="note-recovery-title">{trash ? <Trash2/> : <History/>}{title}</h2>
+      {trash && rows.length > 0 && <button type="button" className="note-recovery-empty" disabled={busy || loading}
+        onClick={() => void purge.ask({all:true})}>{tr("Papierkorb leeren")}</button>}
       <button type="button" aria-label={tr("Schließen")} disabled={busy} onClick={close}><X size={18}/></button></header>
     {error && <div role="alert" className="note-recovery-error">{error}
       <button type="button" onClick={() => setError("")} aria-label={tr("Meldung schließen")}><X size={16}/></button></div>}
@@ -126,8 +134,10 @@ export function NoteRecovery({ location, note, select, close, restored }: Props)
     </nav><section aria-label={tr("Vorschau")}>
       {preview ? <><h3>{preview.title}</h3><div className="note-recovery-text">{splitNote(preview.body || "").body}</div>
         <button className="primary" type="button" disabled={busy || failed || (trash ? !selected?.restorable : !baseRevision || preview.revision === baseRevision)} onClick={restore}>
-          <RotateCcw size={16}/>{tr(trash ? "Wiederherstellen" : "Diese Version wiederherstellen")}</button></>
+          <RotateCcw size={16}/>{tr(trash ? "Wiederherstellen" : "Diese Version wiederherstellen")}</button>
+        {trash && <button type="button" disabled={busy || loading} onClick={() => void purge.ask({ids:[selected!.id!]})}>
+          <Trash2 size={16}/>{tr("Endgültig löschen")}</button>}</>
       : !loading && !error && <p>{tr(selection ? "Keine Vorschau verfügbar." : trash ? "Wähle eine gelöschte Notiz." : "Wähle eine Version.")}</p>}
     </section></div>
-  </dialog>;
+  </dialog>{purge.dialog}</>;
 }

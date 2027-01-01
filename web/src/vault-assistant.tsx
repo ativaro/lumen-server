@@ -126,9 +126,9 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     if(publication.current) return publication.current;
     const pending=(async()=>{
     if(!worker || !version) throw Error(tr("Tresor zuerst entsperren und speichern."));
-    const entries=await worker.call<Entry[]>("catalogue");
+    const entries=await worker.call<Entry[]>("catalogue"),deleted=await worker.call<string[]>("deleted");
     if(signal.aborted || !isCurrent(worker,version)) return;
-    await api("/vault/assistant/catalogue",{scope,version_id:version,entries},"PUT",signal);
+    await api("/vault/assistant/catalogue",{scope,version_id:version,entries,deleted},"PUT",signal);
     await refresh();
     })();
     publication.current=pending;

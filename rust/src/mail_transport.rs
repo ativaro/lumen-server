@@ -1525,3 +1525,213 @@ mod tests {
         peer.await.unwrap();
     }
 }
+
+/// The provider's own bin of a mailbox and what lies in it (`purge/mail.rs`).
+pub(crate) struct Bin {
+    pub folder: String,
+    pub validity: u32,
+    pub uids: Vec<u32>,
+    /// The subjects of the newest twenty.
+    pub names: Vec<String>,
+}
+const NO_UIDPLUS: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Mailserver kann nicht genau diese Mails löschen. Bitte im Mailprogramm leeren.",
+);
+const NO_BIN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Mailserver sagt nicht eindeutig, welcher Ordner der Papierkorb ist. Bitte im Mailprogramm leeren.",
+);
+
+/// Only the one folder the server itself marks `\Trash` (RFC 6154), never one guessed by its name, and only of a
+/// server that can expunge single messages (`UIDPLUS`).
+pub(crate) async fn bin_folder(session: &mut Mailbox) -> Result<String, ApiError> {
+    use async_imap::types::NameAttribute;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let capabilities = session.capabilities().await.map_err(|_| unavailable())?;
+        if !capabilities.has_str("UIDPLUS") {
+            return Err(NO_UIDPLUS);
+        }
+        let mut stream = session
+            .list(None, Some("\"*\""))
+            .await
+            .map_err(|_| unavailable())?;
+        let mut found = Vec::new();
+        while let Some(name) = stream.try_next().await.map_err(|_| unavailable())? {
+            let attributes = name.attributes();
+            if attributes.contains(&NameAttribute::Trash)
+                && !attributes.contains(&NameAttribute::NoSelect)
+            {
+                found.push(if name.name() == "INBOX" {
+                    "INBOX".to_owned()
+                } else {
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(name.name())
+                });
+            }
+        }
+        match found.as_slice() {
+            [one] if one != "INBOX" => Ok(one.clone()),
+            _ => Err(NO_BIN),
+        }
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+/// Everything that lies in the bin now. Opens it read-only.
+pub(crate) async fn bin(session: &mut Mailbox, folder: &str) -> Result<Bin, ApiError> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let scan = HeaderScan {
+            page: HeaderPage {
+                folder: folder.to_owned(),
+                before: None,
+                search: String::new(),
+                include_folders: false,
+            },
+            validity: None,
+            batch_size: 20,
+            inventory: true,
+            criteria: String::new(),
+            after: None,
+            ahead: 0,
+        };
+        let value = scan_page(session, &scan).await?;
+        let number = |v: &Value| v.as_str().and_then(|v| v.parse::<u32>().ok());
+        Ok(Bin {
+            folder: folder.to_owned(),
+            validity: number(&value["validity"]).ok_or_else(unavailable)?,
+            uids: value["inventory_uids"]
+                .as_array()
+                .ok_or_else(unavailable)?
+                .iter()
+                .map(|v| number(v).ok_or_else(unavailable))
+                .collect::<Result<_, _>>()?,
+            names: value["messages"]
+                .as_array()
+                .ok_or_else(unavailable)?
+                .iter()
+                .map(|m| m["subject"].as_str().unwrap_or_default().to_owned())
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+/// One command read to its tagged OK, with the numbers a `SEARCH` listed. The library ends a refused command like an
+/// empty answer: a refused search after an expunge would read as "all gone".
+async fn told(session: &mut Mailbox, command: String) -> Result<Vec<u32>, ApiError> {
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let requested = session
+            .run_command(command)
+            .await
+            .map_err(|_| unavailable())?;
+        let mut found = Vec::new();
+        loop {
+            let response = session
+                .read_response()
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(unavailable)?;
+            match response.parsed() {
+                Response::MailboxData(MailboxDatum::Search(ids)) => found.extend_from_slice(ids),
+                Response::Done { tag, status, .. } if *tag == requested => {
+                    return if *status == Status::Ok {
+                        Ok(found)
+                    } else {
+                        Err(unavailable())
+                    };
+                }
+                _ => (),
+            }
+        }
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+fn set(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+async fn open_bin(session: &mut Mailbox, folder: &str, validity: u32) -> Result<(), ApiError> {
+    let folder = mailbox_name(folder)?;
+    let selected = tokio::time::timeout(Duration::from_secs(30), session.select(folder))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    if selected.uid_validity != Some(validity) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Das Postfach wurde erneuert. Bitte neu laden.",
+        ));
+    }
+    Ok(())
+}
+/// Which of `uids` the open folder holds, and whether with `more`.
+async fn held(session: &mut Mailbox, uids: &[u32], more: &str) -> Result<Vec<u32>, ApiError> {
+    let mut found = told(session, format!("UID SEARCH UID {}{more}", set(uids))).await?;
+    found.retain(|uid| uids.contains(uid));
+    Ok(found)
+}
+/// What one deletion has done so far: set before the first command that changes the mailbox.
+#[derive(Default)]
+pub(crate) struct Marking {
+    /// Of the shown messages, those that were there.
+    pub present: Vec<u32>,
+    /// Of those, the ones another program had already marked `\Deleted`.
+    marked: Vec<u32>,
+}
+
+/// Deletes exactly `uids` from the bin for good; answers which of them are still there. The only place that expunges,
+/// and only the person's click reaches it (`purge/mail.rs`). `UID EXPUNGE`, never `EXPUNGE` or `CLOSE`: those would
+/// take messages others marked.
+pub(crate) async fn expunge(
+    session: &mut Mailbox,
+    folder: &str,
+    validity: u32,
+    uids: &[u32],
+    marking: &mut Marking,
+) -> Result<Vec<u32>, ApiError> {
+    open_bin(session, folder, validity).await?;
+    let present = held(session, uids, "").await?;
+    if present.is_empty() {
+        return Ok(present);
+    }
+    marking.marked = held(session, &present, " DELETED").await?;
+    marking.present = present.clone();
+    told(
+        session,
+        format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", set(&present)),
+    )
+    .await?;
+    told(session, format!("UID EXPUNGE {}", set(&present))).await?;
+    held(session, &present, "").await
+}
+
+/// After a deletion broke off: which messages are still there, and our own marks taken off them again. Nothing is
+/// expunged a second time. `false`: a mark may remain.
+pub(crate) async fn settle(
+    session: &mut Mailbox,
+    folder: &str,
+    validity: u32,
+    marking: &Marking,
+) -> Result<(Vec<u32>, bool), ApiError> {
+    open_bin(session, folder, validity).await?;
+    let left = held(session, &marking.present, "").await?;
+    let ours = left
+        .iter()
+        .copied()
+        .filter(|uid| !marking.marked.contains(uid))
+        .collect::<Vec<_>>();
+    let unmarked = ours.is_empty()
+        || told(
+            session,
+            format!("UID STORE {} -FLAGS.SILENT (\\Deleted)", set(&ours)),
+        )
+        .await
+        .is_ok();
+    Ok((left, unmarked))
+}

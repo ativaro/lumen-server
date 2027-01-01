@@ -156,9 +156,9 @@ fn page(rows: Vec<Value>, extra: Value) -> Value {
 async fn mail(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     crate::inbox_metadata::lock(&mut call.request).await?;
     let since = w.since.to_string();
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received')))")
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.updated>to_timestamp(0) AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received')))")
         .bind(&since).fetch_one(call.request.connection()).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received'))) ORDER BY m.created DESC,m.id LIMIT $2")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.updated>to_timestamp(0) AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received'))) ORDER BY m.created DESC,m.id LIMIT $2")
         .bind(&since).bind(MAILS).fetch_all(call.request.connection()).await?;
     let mut flagged = Vec::new();
     let mut other = Vec::new();
@@ -275,7 +275,7 @@ async fn calendar(call: &mut ToolCall, w: &Window, today: &mut Today) -> Result<
                 .then(|| crate::calendar_search::interval(event, &w.zone))
                 .transpose()?,
         );
-        items.push(json!({"id":event["id"],"calendar_id":event["calendar_id"],"title":event["title"],"start":event["start"],"end":event["end"],"all_day":whole,
+        items.push(json!({"occurrence":event["occurrence"],"id":event["id"],"calendar_id":event["calendar_id"],"title":event["title"],"start":event["start"],"end":event["end"],"all_day":whole,
             "location":event["location"],"calendar":titles.get(event["calendar_id"].as_str().unwrap_or_default())}));
     }
     let mut overlaps = Vec::new();
@@ -285,7 +285,7 @@ async fn calendar(call: &mut ToolCall, w: &Window, today: &mut Today) -> Result<
                 && a.0 < b.1
                 && b.0 < a.1
             {
-                overlaps.push(json!({"first":items[i]["title"],"second":items[j]["title"],
+                overlaps.push(json!({"things":[items[i]["id"],items[j]["id"]],"first":items[i]["title"],"second":items[j]["title"],
                     "from":crate::calendar_recurrence::iso(a.0.max(b.0), jiff::tz::Offset::UTC)}));
             }
         }
@@ -302,11 +302,11 @@ async fn tasks(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let mut rows = Vec::new();
     if call.allows("lumen_inbox_tasks") {
         crate::inbox_metadata::lock(&mut call.request).await?;
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'due',due,'overdue',due<$1::date,'from','Inbox') FROM inbox_tasks WHERE owner_id=lumen_uid() AND NOT done AND NOT trashed AND due<=$2::date ORDER BY due,id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'due',due,'overdue',due<$1::date,'from','Inbox') FROM inbox_tasks WHERE owner_id=lumen_uid() AND NOT done AND NOT trashed AND due<=$2::date ORDER BY due,id LIMIT 200")
             .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
     if call.allows("lumen_project_tasks") {
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('title',i.title,'due',i.due,'overdue',i.due<$1::date,'from',c.title) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND NOT i.done AND NOT i.archived AND NOT c.archived AND i.due<=$2::date ORDER BY i.due,i.id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'title',i.title,'due',i.due,'overdue',i.due<$1::date,'from',c.title) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND NOT i.done AND NOT i.archived AND NOT c.archived AND i.due<=$2::date ORDER BY i.due,i.id LIMIT 200")
             .bind(&today).bind(&day).fetch_all(call.request.connection()).await?));
     }
     rows.sort_by(|a, b| a["due"].as_str().cmp(&b["due"].as_str()));
@@ -315,14 +315,14 @@ async fn tasks(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 
 /// Notes Lumen may read that changed since the moment.
 async fn notes(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'updated',updated,'holds_foreign',lumen_document_foreign(documents)) FROM documents WHERE kind='note' AND NOT deleted AND ai_allowed AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'updated',updated,'holds_foreign',lumen_document_foreign(documents)) FROM documents WHERE kind='note' AND NOT deleted AND ai_allowed AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
         .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }
 
 /// Projects whose details or to-dos changed since the moment.
 async fn projects(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',c.title,'updated',greatest(c.updated,max(i.updated)),'changed_tasks',count(i.id)) FROM project_collections c LEFT JOIN project_items i ON i.project_id=c.id AND i.updated>$1::text::timestamptz WHERE NOT c.archived GROUP BY c.id HAVING c.updated>$1::text::timestamptz OR count(i.id)>0 ORDER BY greatest(c.updated,max(i.updated)) DESC LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'title',c.title,'updated',greatest(c.updated,max(i.updated)),'changed_tasks',count(i.id)) FROM project_collections c LEFT JOIN project_items i ON i.project_id=c.id AND i.updated>$1::text::timestamptz WHERE NOT c.archived GROUP BY c.id HAVING c.updated>$1::text::timestamptz OR count(i.id)>0 ORDER BY greatest(c.updated,max(i.updated)) DESC LIMIT 200")
         .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }
@@ -444,18 +444,27 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let mut rows = Vec::new();
     if call.allows("lumen_inbox_tasks") {
         crate::inbox_metadata::lock(&mut call.request).await?;
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',title,'from','Inbox','at',updated) FROM inbox_tasks WHERE owner_id=lumen_uid() AND done AND NOT trashed AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind','task','title',title,'from','Inbox','at',updated) FROM inbox_tasks WHERE owner_id=lumen_uid() AND done AND NOT trashed AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
     if call.allows("lumen_project_tasks") {
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','task','title',i.title,'from',c.title,'at',i.updated) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND i.done AND NOT i.archived AND NOT c.archived AND i.updated>$1::text::timestamptz ORDER BY i.updated DESC,i.id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'kind','task','title',i.title,'from',c.title,'at',i.updated) FROM project_items i JOIN project_collections c ON c.id=i.project_id WHERE i.kind='manual' AND i.done AND NOT i.archived AND NOT c.archived AND i.updated>$1::text::timestamptz ORDER BY i.updated DESC,i.id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
     if call.allows("lumen_notifications_list") {
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'area',area,'asked',asked,'taken_back',state='undone','partly',state='done' AND error<>'','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'made',jsonb_build_array(step,undo,result),'area',area,'asked',asked,'taken_back',state='undone','partly',state='done' AND error<>'','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
     rows.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    // A step of Lumen's names its thing, so that deleting that for good finds the words here (`purge/receipts.rs`).
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(Value::Array(made)) = row.remove("made") {
+            row.insert(
+                "things".into(),
+                crate::purge::receipts::things(&made).into(),
+            );
+        }
+    }
     Ok(page(rows, json!({})))
 }
 
@@ -463,7 +472,7 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 /// Notification (a step with yes, a plan), oldest first. The notice of a run that no longer waits itself stands for its
 /// steps, which are listed themselves.
 async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT (coalesce(source_key,'') LIKE 'task-approval:%' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=notifications.task_id AND t.state<>'waiting_approval')) AND (NOT resolved AND NOT archived OR EXISTS(SELECT 1 FROM acts a WHERE a.user_id=notifications.user_id AND a.id=CASE WHEN starts_with(notifications.source_key,'act:') THEN substr(notifications.source_key,5)::uuid END AND a.state='proposed' AND a.expires>clock_timestamp())) AND visible_after<=now() ORDER BY created,id LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created,'origin',origin) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT (coalesce(source_key,'') LIKE 'task-approval:%' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=notifications.task_id AND t.state<>'waiting_approval')) AND (NOT resolved AND NOT archived OR EXISTS(SELECT 1 FROM acts a WHERE a.user_id=notifications.user_id AND a.id=CASE WHEN starts_with(notifications.source_key,'act:') THEN substr(notifications.source_key,5)::uuid END AND a.state='proposed' AND a.expires>clock_timestamp())) AND visible_after<=now() ORDER BY created,id LIMIT 200")
         .fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }

@@ -246,6 +246,27 @@ def test_hidden_entry_disappears_from_search_requests_and_use(peers, monkeypatch
     assert peer.requests == []
 
 
+def test_an_entry_that_left_the_catalogue_leaves_no_name_in_requests_and_receipts(peers, monkeypatch):
+    peer = peers()
+    client, user, body, entry = setup(monkeypatch, peer.origin)
+    task = running(client, user)
+    task = task if isinstance(task, dict) else dict(task)
+    assert assistant_tools.invoke(task, "lumen_vault_entries", {})["entries"]
+    token_request(client, user, entry)
+    def words():
+        with connection() as db:
+            return db.execute("SELECT arguments::text||coalesce(result::text,'') t FROM assistant_tool_calls"
+                              " UNION ALL SELECT title||origin||reason FROM vault_use_requests").fetchall()
+
+    # In the bin, hidden from Lumen or a conflict copy: gone from the catalogue, not from her vault.
+    client.put("/api/vault/assistant/catalogue", json={**body, "entries": []}).raise_for_status()
+    assert any(entry["title"] in row["t"] for row in words())
+    client.put("/api/vault/assistant/catalogue",
+               json={**body, "entries": [], "deleted": [entry["id"]]}).raise_for_status()
+    kept = words()
+    assert kept and not any(entry["title"] in row["t"] or entry["origin"] in row["t"] for row in kept), kept
+
+
 def test_unapproved_target_persists_intent_and_stays_blocked_before_network(peers, monkeypatch):
     peer = peers()
     client, user, _, entry = setup(monkeypatch, peer.origin, allowed=False)

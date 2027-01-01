@@ -377,7 +377,7 @@ fn selection(kind: &str) -> Result<&'static str, ApiError> {
             "SELECT e.id,e.payload->>'title' AS title,e.updated,concat_ws(E'\n',e.payload->>'description',e.payload->>'location',(SELECT string_agg(person,', ') FROM jsonb_array_elements_text(coalesce(e.payload->'attendees','[]'::jsonb)) person)) AS text,e.calendar_id,e.payload->>'start' AS start,c.title AS calendar FROM inbox_calendar_events e JOIN inbox_calendars c ON c.id=e.calendar_id WHERE e.payload->>'_trashed' IS DISTINCT FROM 'true'"
         }
         "mail" => {
-            "SELECT m.id,coalesce(m.metadata->>'subject','') AS title,m.created AS updated,concat_ws(E'\n',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') AS text,m.metadata->>'sender' AS sender,m.account_id,m.folder,m.uid,m.validity::text AS validity FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked"
+            "SELECT m.id,coalesce(m.metadata->>'subject','') AS title,m.created AS updated,concat_ws(E'\n',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') AS text,m.metadata->>'sender' AS sender,m.account_id,m.folder,m.uid,m.validity::text AS validity FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked AND m.updated>to_timestamp(0)"
         }
         "recording" => "SELECT id,title,updated FROM audio_records WHERE NOT archived",
         "code" => "SELECT id,title,updated FROM code_library WHERE NOT archived",

@@ -341,13 +341,13 @@ pub(crate) async fn list(call: &mut ToolCall) -> Result<Value, ApiError> {
     // A name is her own only where the thing surely is; tasks and recordings may bring words of others.
     let sql = format!(
         "SELECT jsonb_build_object('kind',kind,'id',id,'name',name,'revision',revision,'holds_foreign',others) FROM (
-          SELECT 'note' AS kind,d.id,d.title AS name,d.revision,d.updated AS at,NOT ({note}) AS others FROM documents d WHERE d.kind='note' AND d.deleted AND d.ai_allowed AND lumen_data_role(d.data_owner) IN ('manager','editor')
+          SELECT 'note' AS kind,d.id,d.title AS name,d.revision,d.updated AS at,NOT ({note}) AS others FROM documents d WHERE d.kind='note' AND d.deleted AND d.purged IS NULL AND d.ai_allowed AND lumen_data_role(d.data_owner) IN ('manager','editor')
           UNION ALL SELECT 'file',f.id,f.name,f.revision,f.updated,NOT ({file}) FROM files f WHERE f.purpose='user' AND f.current AND f.trashed AND lumen_drive_file_write(f.data_owner,f.family)
           UNION ALL SELECT 'folder',d.id,d.name,d.revision,d.created,NOT {folder} FROM file_folders d WHERE d.trashed AND lumen_data_role(d.data_owner) IN ('manager','editor')
           UNION ALL SELECT 'inbox_task',id,title,revision,updated,true FROM inbox_tasks WHERE trashed
           UNION ALL SELECT 'recording',id,title,revision,updated,true FROM audio_records WHERE archived
-          UNION ALL SELECT 'mail_draft',d.id,coalesce(nullif(d.subject,''),d.recipients->>0,''),d.revision,d.created,true FROM mail_drafts d WHERE d.state='declined' AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=d.account_id AND NOT a.revoked)
-          UNION ALL SELECT kind,id,title,revision,updated,false FROM code_library WHERE archived AND kind IN ('automation','tool')
+          UNION ALL SELECT 'mail_draft',d.id,coalesce(nullif(d.subject,''),d.recipients->>0,''),d.revision,d.created,true FROM mail_drafts d WHERE d.state='declined' AND d.purged IS NULL AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=d.account_id AND NOT a.revoked)
+          UNION ALL SELECT kind,id,title,revision,updated,false FROM code_library WHERE archived AND purged IS NULL AND kind IN ('automation','tool')
         ) x WHERE kind=ANY($1) AND ($2='' OR position(lower($2) IN lower(coalesce(name,'')))>0) ORDER BY at DESC,id LIMIT 101",
         note = crate::outflow::her_document(),
         file = crate::outflow::her_file(),

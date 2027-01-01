@@ -53,7 +53,7 @@ pub(crate) async fn links(
             let runs: Vec<SqlJson<Value>> = sqlx::query_scalar(
                 "SELECT jsonb_build_object('kind','rule','id',e.id,'title',e.title,'state',r.state,'run',r.id)
                  FROM code_block_runs r JOIN code_library e ON e.id=r.entry_id
-                 WHERE NOT r.testing AND r.value->'remote_proof'->>'message_id'=$1::text
+                 WHERE e.purged IS NULL AND NOT r.testing AND r.value->'remote_proof'->>'message_id'=$1::text
                  ORDER BY r.created DESC LIMIT 5",
             )
             .bind(id)

@@ -19,9 +19,15 @@ window.fetch=async(input,options={})=>{
  if(path==='/api/files/'+source.id)return Response.json(source);
  if(path==='/api/files/'+source.id+'/content')return new Response(image);
  if(path==='/api/files'&&method==='POST'){const f=options.body.get('file');window.__lockedTest.returned=f;return Response.json({id:'returned-file'});}
- if(path==='/api/photos/locked/assets')return Response.json({items:[...stored.keys()].filter(id=>!stored.get(id).trashed).map(id=>({id,revision:1,trashed:false})),next_cursor:null});
+ if(path==='/api/photos/locked/assets')return Response.json({items:[...stored.keys()].filter(id=>!!stored.get(id).trashed===(url.searchParams.get('trash')==='true')).map(id=>({id,revision:1,trashed:!!stored.get(id).trashed})),next_cursor:null});
+ if(path==='/api/trash/locked'){
+  const body=JSON.parse(options.body);(window.__lockedTest.purges??=[]).push(body);
+  if(body.confirmation){for(const id of body.ids)stored.delete(id);return Response.json({deleted:body.ids.length});}
+  return Response.json({items:[...stored.keys()].filter(id=>stored.get(id).trashed&&(body.all||body.ids.includes(id))).map(id=>({id,name:'Geschütztes Foto'})),stays:[],confirmation:'reviewed'});
+ }
  const match=path.match(/\/api\/photos\/locked\/assets\/([^/]+)(?:\/(.+))?$/);
  if(match){const [,id,action]=match;
+  if(method==='PATCH'){stored.get(id).trashed=JSON.parse(options.body).trashed;return Response.json({id});}
   if(method==='PUT'){stored.set(id,{blob:options.body});return Response.json({id});}
   if(action==='move-in'){moved.push(id);return Response.json({id});}
   if(action==='move-out'){stored.get(id).trashed=true;return Response.json({id:'returned-file'});}

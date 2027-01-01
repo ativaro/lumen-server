@@ -99,6 +99,9 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   }
   // The quiet time, one tap from where it matters (routine editor).
   if (page === "home" && query.get("section") === "quiet") return {page, jump:{kind:"act", id:"quiet"}};
+  // A system of the Infrastructure app; `note` opens that task of it.
+  const system = page === "infrastructure" ? query.get("system") : null;
+  if (system) return {page, jump:{kind:"system", id:system, ...(query.get("note") ? {task:query.get("note")!} : {})}};
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};
@@ -173,6 +176,11 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
         url.searchParams.set("notes_view","versions");
         if (revision) url.searchParams.set("note_revision",String(revision));
       }
+    }
+    url.searchParams.delete("system");
+    if (route.page === "infrastructure" && route.jump?.kind === "system") {
+      url.searchParams.set("system", route.jump.id);
+      if (route.jump.task) url.searchParams.set("note", route.jump.task);
     }
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("record"); url.searchParams.delete("t");

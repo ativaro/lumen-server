@@ -73,6 +73,8 @@ def imap_server(request, monkeypatch, tmp_path):
                         return
                     # 'rtt' and 'login_delay' (seconds) stand for a provider's round trip and its slow sign-in.
                     time.sleep(state.get('rtt', 0) + (state.get('login_delay', 0) if verb == b'LOGIN' else 0))
+                    if command.upper().startswith((b'UID STORE ', b'UID EXPUNGE ', b'UID SEARCH ', b'UID MOVE ')):
+                        state.setdefault('commands', []).append(command)
                     # 'refuse' names commands the provider turns down with a tagged NO, e.g. while it throttles.
                     if (command.split()[1].upper() if verb == b'UID' else verb) in state.get('refuse', ()):
                         stream.sendall(tag + b' NO try again later\r\n')
@@ -83,7 +85,7 @@ def imap_server(request, monkeypatch, tmp_path):
                         stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
                         reader = stream.makefile('rb')
                     elif verb == b'CAPABILITY':
-                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS'+(b' MOVE UIDPLUS' if state.get('allow_move') else b'')+(b' IDLE' if state.get('idle') else b'')+b'\r\n' + tag + b' OK capability\r\n')
+                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS'+(b' MOVE UIDPLUS' if state.get('allow_move') else b' UIDPLUS' if state.get('uidplus') else b'')+(b' IDLE' if state.get('idle') else b'')+b'\r\n' + tag + b' OK capability\r\n')
                     elif verb == b'LOGIN':
                         assert isinstance(stream, ssl.SSLSocket)
                         assert b'synthetic-user' in command
@@ -100,8 +102,9 @@ def imap_server(request, monkeypatch, tmp_path):
                         state.setdefault('searches',[]).append(command)
                         messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
                         ids=sorted(messages)
-                        exact=re.search(rb'^UID SEARCH UID ([0-9,]+)$',command)
+                        exact=re.search(rb'^UID SEARCH UID ([0-9,]+)( DELETED)?$',command)
                         if exact:ids=[v for v in ids if v in {int(n) for n in exact[1].split(b',')}]
+                        if exact and exact[2]:ids=[v for v in ids if b'\\Deleted' in state.get('flags',{}).get((selected_folder,v),b'').split()]
                         before=re.search(rb'UID 1:(\d+)',command)
                         if before:
                             ids=[v for v in ids if v<=int(before[1])]
@@ -113,11 +116,25 @@ def imap_server(request, monkeypatch, tmp_path):
                         ids=[int(v) for v in command.split(b' ',4)[2].split(b',')]
                         for uid in ids:
                             current=state.setdefault('flags',{}).get((selected_folder,uid),b'\\Seen' if uid%2 else b'\\Flagged')
-                            flag=b'\\Seen' if b'\\Seen' in command else b'\\Flagged'
+                            flag=next(v for v in (b'\\Seen',b'\\Deleted',b'\\Flagged') if v in command)
                             flags=set(current.split());flags.add(flag) if b'+FLAGS' in command else flags.discard(flag)
                             state['flags'][(selected_folder,uid)]=b' '.join(sorted(flags))
                         if state.get('disconnect_after_change'):return
                         stream.sendall(tag+b' OK stored\r\n')
+                    elif command.upper().startswith(b'UID EXPUNGE '):
+                        assert state.get('allow_write')
+                        ids=[int(v) for v in command.split(b' ',2)[2].split(b',')]
+                        # 'drop_expunge': the connection breaks before the answer, after 'expunged' of them are gone.
+                        drop=state.pop('drop_expunge',None)
+                        for uid in ids[:drop]:
+                            if uid!=state.get('stubborn') and b'\\Deleted' in state.get('flags',{}).get((selected_folder,uid),b'').split():
+                                state['messages'].pop(uid,None)
+                        if drop is not None:
+                            # 'down_after_drop': and the server takes no further connection.
+                            state['down']=state.get('down_after_drop',False)
+                            return
+                        # 'stubborn': answered OK, but this one is still there.
+                        stream.sendall(b''.join(b'* 1 EXPUNGE\r\n' for _ in ids)+tag+b' OK expunged\r\n')
                     elif command.upper().startswith(b'UID MOVE '):
                         assert state.get('allow_write') and state.get('allow_move')
                         state['changes']=state.get('changes',0)+1
@@ -183,7 +200,9 @@ def imap_server(request, monkeypatch, tmp_path):
                             state['ready'].set()
                             if not state['release'].wait(4):
                                 return
-                        if state['oversized']:
+                        if 'folder_lines' in state:
+                            stream.sendall(b''.join(state['folder_lines']))
+                        elif state['oversized']:
                             stream.sendall(b'* LIST () "/" {524288000}\r\n')
                         elif state['count']:
                             for i in range(state['count']):

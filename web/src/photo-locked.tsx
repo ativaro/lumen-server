@@ -5,6 +5,7 @@ import { createSHA256 } from "hash-wasm";
 import { api, csrf } from "./api";
 import { tr } from "./i18n";
 import type { Photo } from "./photos";
+import { PurgeDialog, type PurgeStays } from "./purge";
 import { enroll, unlockPasskey, type Wrapper } from "./vault-passkey";
 import { b64, unb64, master, newRecovery, confirmsRecovery, wrapRecovery, recover, encryptPhoto, decryptHeader, decryptPhoto, photoPreview, createDeposit, depositPublic, depositPrivate, type Deposit, type Recovery, type PhotoMeta } from "./photo-crypto";
 
@@ -28,6 +29,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   const [cards,setCards]=useState<Card[]>([]), [next,setNext]=useState<string | null>(null), [cursor,setCursor]=useState<string | null>(null);
   const [history,setHistory]=useState<(string | null)[]>([]), [trash,setTrash]=useState(false), [revision,setRevision]=useState(0);
   const [opened,setOpened]=useState<{ meta:PhotoMeta; url:string } | null>(null), [progress,setProgress]=useState("");
+  const [doomed,setDoomed]=useState<{items:{id:string;name:string}[]; stays:PurgeStays[]; confirmation:string|null} | null>(null);
   const [returning,setReturning]=useState<Card|null>(null), [returnName,setReturnName]=useState(""), [notice,setNotice]=useState("");
   const transfers=useRef(new Map<string,{id:string; encrypted:Blob; sha256:string}>());
   const restored=useRef(new Map<string,{id:string;sha256:string}>());
@@ -42,7 +44,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     staged.current?.raw.fill(0);staged.current=null;
     for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();
     transfers.current.clear();restored.current.clear();
-    setSetup(null);setConfirmation("");setRecovery("");setUnlocked(false);setCards([]);setOpened(null);setReturning(null);setNotice("");setBusy(false);setProgress("");
+    setSetup(null);setConfirmation("");setRecovery("");setUnlocked(false);setCards([]);setOpened(null);setReturning(null);setDoomed(null);setNotice("");setBusy(false);setProgress("");
   }
   useEffect(()=>{
     live.current=true;
@@ -229,6 +231,22 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       if(version===generation.current)setOpened({meta:result.meta,url:makeURL(result.blob)});
     });
   }
+  async function askPurge(target:{all:true}|{ids:string[]}) {
+    await run(async(signal,version)=>{
+      const shown=await api<NonNullable<typeof doomed>>("/trash/locked",target,undefined,signal);
+      if(version===generation.current)setDoomed(shown);
+    });
+  }
+  async function purge() {
+    if(!doomed)return;
+    const shown=doomed;
+    await run(async(signal,version)=>{
+      try {await api("/trash/locked",{ids:shown.items.map(item=>item.id),confirmation:shown.confirmation},undefined,signal);}
+      finally {if(version===generation.current){setDoomed(null);setCursor(null);setHistory([]);setRevision(n=>n+1);}}
+    });
+  }
+  // The server knows no names; those of the photos open here stand in, numbered for the others.
+  const doomedRows=(doomed?.items??[]).map((item,index)=>({key:item.id,name:cards.find(card=>card.id===item.id)?.meta.name??`${item.name} ${index+1}`}));
   function closePhoto(){if(opened)revoke(opened.url);setOpened(null);}
   function saveRecovery(){if(!setup)return;const url=makeURL(new Blob([`Photos · ${setup.id}\n${setup.code}\n`],{type:"text/plain"}));const a=document.createElement("a");a.href=url;a.download="Photos-Wiederherstellung.txt";a.click();setTimeout(()=>revoke(url),1000);}
   const secure=window.isSecureContext&&!!crypto.subtle;
@@ -253,14 +271,16 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       <p className="photos-intro">{tr("Automatische Sperre beim Verlassen der Ansicht, beim Wechsel des Browser-Tabs und nach 5 Minuten ohne Eingabe.")}</p>
       <div className="photos-actions"><input ref={fileInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>void upload(e.target.files)}/><button disabled={busy} onClick={()=>fileInput.current?.click()}><Plus size={18}/>{tr("Geschützte Fotos hinzufügen")}</button>
         <button disabled={busy} onClick={()=>{setTrash(v=>!v);setCursor(null);setHistory([]);}}><Trash2 size={18}/>{tr(trash ? "Geschützte Fotos anzeigen" : "Geschützten Papierkorb öffnen")}</button>
+        {trash&&writable&&cards.length>0&&<button disabled={busy} onClick={()=>void askPurge({all:true})}><Trash2 size={18}/>{tr("Papierkorb leeren")}</button>}
         {!embedded&&<button disabled={busy} onClick={()=>{setShowRecovery(v=>!v);setRecovery("");}}>{tr("Passkey ersetzen")}</button>}</div>
       <p className="photo-lock-hint">{tr("JPEG, PNG und WebP. Dateien von deinem Gerät werden verschlüsselt hochgeladen. Bereits in Drive gespeicherte Kopien bleiben dort unverändert.")}</p>
       {showRecovery&&!embedded&&<form className="photo-lock-panel" onSubmit={e=>{e.preventDefault();void run(async(signal,version)=>{const raw=await recover(config.recovery,recovery,config.id);try{const wrapper=await passkey(raw,config.id,signal);const updated=await api<Config>(path,{revision:config.revision,passkey:wrapper},"PATCH",signal);if(version===generation.current){setConfig(updated);setRecovery("");setShowRecovery(false);}}finally{raw.fill(0);}});}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" required value={recovery} onChange={e=>setRecovery(e.target.value)}/></label><button disabled={busy||!recovery}>{tr("Neuen Passkey einrichten")}</button></form>}
       {returning&&<div className="photo-lock-panel" role="group" aria-label={tr("Zurück in Photos")}><strong>{returning.meta.name}</strong><label>{tr("Dateiname in Photos")}<input value={returnName} maxLength={200} disabled={busy||restored.current.has(returning.id)} onChange={e=>setReturnName(e.target.value)}/></label><p>{tr("Das Bild wird entschlüsselt im Photos-Verzeichnis dieses Projekts gespeichert und ist dort für dessen Mitglieder sichtbar. Die geschützte Fassung kommt in den geschützten Papierkorb.")}</p><button disabled={busy||!returnName.trim()} onClick={()=>void moveOut(returning)}>{tr("Jetzt zurück in Photos verschieben")}</button><button disabled={busy} onClick={()=>setReturning(null)}>{tr("Abbrechen")}</button></div>}
       {!busy&&!cards.length&&<p>{tr(trash ? "Der geschützte Papierkorb ist leer." : "Noch keine geschützten Fotos.")}</p>}
-      <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button>{!trash&&writable&&<button disabled={busy||!["image/jpeg","image/png"].includes(card.meta.type)} title={tr("Zurück ins eingestellte Photos-Verzeichnis (JPEG oder PNG)")} onClick={()=>{setReturning(card);setReturnName(card.meta.name);setError("");setNotice("");}}>{tr("Zurück in Photos")}</button>}<button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button></article>)}</div>
+      <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button>{!trash&&writable&&<button disabled={busy||!["image/jpeg","image/png"].includes(card.meta.type)} title={tr("Zurück ins eingestellte Photos-Verzeichnis (JPEG oder PNG)")} onClick={()=>{setReturning(card);setReturnName(card.meta.name);setError("");setNotice("");}}>{tr("Zurück in Photos")}</button>}<button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button>{trash&&writable&&<button disabled={busy} onClick={()=>void askPurge({ids:[card.id]})}>{tr("Endgültig löschen")}</button>}</article>)}</div>
       <div className="photos-actions">{history.length>0&&<button disabled={busy} onClick={()=>{setCursor(history[history.length-1]);setHistory(v=>v.slice(0,-1));}}>{tr("Zurück")}</button>}{next&&<button disabled={busy} onClick={()=>{setHistory(v=>[...v,cursor]);setCursor(next);}}>{tr("Weitere Fotos")}</button>}</div>
     </>}
+    {unlocked&&doomed&&<PurgeDialog rows={doomedRows} stays={doomed.stays} busy={busy} cancel={()=>setDoomed(null)} confirm={()=>void purge()}/>}
     {progress&&<p role="status">{progress}</p>}
     {notice&&<p role="status">{notice}</p>}
     {busy&&!progress&&<p role="status">{tr("Wird geladen …")}</p>}{error&&<p className="error" role="alert">{tr(error)}</p>}

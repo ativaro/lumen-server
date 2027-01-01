@@ -22,6 +22,10 @@ struct Catalogue {
     scope: String,
     version_id: Uuid,
     entries: Vec<Entry>,
+    /// Entries the browser's vault records as deleted for good (KDBX `deletedObjects`). Only theirs are words to take
+    /// out of requests and receipts: the bin, hiding from Lumen and conflict copies all come back.
+    #[serde(default)]
+    deleted: Vec<String>,
 }
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -109,8 +113,21 @@ pub(crate) async fn publish(
     }
     let entries = serde_json::to_value(&catalogue.entries).map_err(|_| invalid())?;
     let user = tx.session.id;
+    let removed: Vec<String> = catalogue
+        .deleted
+        .iter()
+        .filter(|id| !ids.contains(*id))
+        .cloned()
+        .collect();
     sqlx::query("INSERT INTO vault_catalogues(user_id,scope,version_id,entries) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,scope) DO UPDATE SET version_id=excluded.version_id,entries=excluded.entries,updated=now()")
         .bind(user).bind(&catalogue.scope).bind(catalogue.version_id).bind(SqlJson(&entries)).execute(tx.connection()).await?;
+    // Her requests and her runs' receipts say nothing about them any more. A request under way is left.
+    sqlx::query("UPDATE vault_use_requests SET title='—',origin='',reason='',state=CASE WHEN state='pending' THEN 'declined' ELSE state END WHERE scope=$1 AND entry_id=ANY($2) AND state<>'executing'")
+        .bind(&catalogue.scope)
+        .bind(&removed)
+        .execute(tx.connection())
+        .await?;
+    crate::purge::receipts::vault(&mut tx, removed).await?;
     tx.commit().await?;
     if catalogue.scope == "personal" {
         mcp_grants::hub().catalogue(user, Some(catalogue.version_id), &entries);

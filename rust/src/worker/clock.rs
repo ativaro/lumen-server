@@ -860,15 +860,16 @@ pub(crate) async fn internal(
     Ok(value)
 }
 
-/// Archived entries and inactive accounts lose their private Code runtime processes.
+/// Archived entries and inactive accounts lose their private Code runtime processes; an entry deleted for good its
+/// project folder too, and then the row that still named it.
 pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
     let token = crate::code_preview::runtime_token();
     if token.len() < 32 {
         return Ok(0);
     }
     let mut tx = db.worker_transaction().await?;
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT p.owner_id,p.entry_id FROM code_native_projects p
+    let rows: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT p.owner_id,p.entry_id,e.purged IS NOT NULL FROM code_native_projects p
         JOIN code_library e ON e.id=p.entry_id JOIN users u ON u.id=p.owner_id
         WHERE e.archived OR NOT u.active FOR SHARE OF e,u",
     )
@@ -877,7 +878,13 @@ pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
     if !rows.is_empty() {
         let stop: Vec<[String; 2]> = rows
             .iter()
-            .map(|(owner, entry)| [owner.to_string(), entry.to_string()])
+            .map(|(owner, entry, _)| [owner.to_string(), entry.to_string()])
+            .collect();
+        let gone: Vec<Uuid> = rows.iter().filter(|r| r.2).map(|r| r.1).collect();
+        let remove: Vec<[String; 2]> = rows
+            .iter()
+            .filter(|r| r.2)
+            .map(|(owner, entry, _)| [owner.to_string(), entry.to_string()])
             .collect();
         let sent = match client() {
             Some(client) => client
@@ -885,7 +892,7 @@ pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
                 .bearer_auth(&token)
                 .timeout(Duration::from_secs(10))
                 .header("content-type", "application/json")
-                .body(json!({ "stop": stop }).to_string())
+                .body(json!({ "stop": stop, "remove": remove }).to_string())
                 .watched()
                 .send()
                 .await
@@ -893,8 +900,22 @@ pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
                 .filter(|r| r.status().is_success()),
             None => None,
         };
-        if sent.is_none() {
-            log("code.runtime.cleanup_unavailable", "");
+        match sent {
+            None => log("code.runtime.cleanup_unavailable", ""),
+            Some(answer) => {
+                let removed = answer
+                    .bytes()
+                    .await
+                    .ok()
+                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                    .is_some_and(|body| body["removed"] == true);
+                if removed && !gone.is_empty() {
+                    sqlx::query("DELETE FROM code_native_projects WHERE entry_id=ANY($1)")
+                        .bind(&gone)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
         }
     }
     tx.commit().await?;

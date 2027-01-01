@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Query, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, Uri},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -208,21 +208,32 @@ pub(crate) async fn edit(
 
 pub(crate) async fn browser_read(
     State(db): State<Database>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
+    // As the list (`documents::list`): with `tasks=app` the app's tasks are counted apart.
+    let app = if uri
+        .query()
+        .is_some_and(|query| query.split('&').any(|v| v == "tasks=app"))
+    {
+        crate::infrastructure_guides::task_notes(&mut tx).await?
+    } else {
+        vec![]
+    };
     let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(r#"
         WITH c AS (
           SELECT data_owner,name FROM note_collections
           UNION SELECT data_owner,collection FROM documents WHERE kind='note' AND NOT deleted
           UNION SELECT data_owner,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
-        SELECT jsonb_build_object('name',c.name,'count',count(d.id),'can_write',
+        SELECT jsonb_build_object('name',c.name,'count',count(d.id) FILTER (WHERE d.id<>ALL($1)),
+          'app_tasks',count(d.id) FILTER (WHERE d.id=ANY($1)),'can_write',
           count(DISTINCT c.data_owner)=1 AND bool_and(lumen_data_role(c.data_owner) IN ('manager','editor')))
         FROM c LEFT JOIN documents d ON d.data_owner=c.data_owner AND d.collection=c.name
           AND d.kind='note' AND NOT d.deleted
-        GROUP BY c.name ORDER BY c.name"#).fetch_all(tx.connection()).await?;
+        GROUP BY c.name ORDER BY c.name"#).bind(&app).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(json!(
         rows.into_iter().map(|v| v.0).collect::<Vec<_>>()

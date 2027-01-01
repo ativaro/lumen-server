@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, Suspense } from 'react';
 import {ArrowLeft,ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
 import {api} from './api';
 import {locale,tr} from './i18n';
+import {usePurge} from './purge';
 import { InChat } from "./chat-links";
 import { Empty, later } from './ui';
 import type {InboxScope} from './inbox-chat';
@@ -74,6 +75,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
     }catch(e){if(alive.current){setRows(old=>old.map(t=>t.id===target.id?target:t));setSelected(old=>old?.id===target.id?target:old);setError((e as Error).message);}}
     finally{writes.current.delete(target.id);if(alive.current)setMutating(ids=>ids.filter(id=>id!==target.id));}
   }
+  const purge=usePurge('tasks',()=>{setSelected(null);setDetail(false);void load();});
   if(automating)return <Suspense fallback={<p role="status">{tr('Automation wird geladen …')}</p>}><InboxTaskAutomation task={template?undefined:selected||undefined} template={template||undefined} canCreate={canCreate} onDirty={setAutomationDirty} close={()=>{setAutomating(false);setAutomationDirty(false);}}/></Suspense>;
   return <section className="li-personal-tasks" data-detail={detail} data-editing={creating} aria-label={tr('Persönliche Inbox-Aufgaben')}>
     <p className="muted">{tr('Deine Aufgaben im Blick. Lumen kann deinen Tag vorbereiten und Fristen begleiten.')}</p>
@@ -82,6 +84,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
         {[['open','Offen'],['due','Heute & überfällig'],['done','Erledigt'],['all','Alle']].map(([value,label])=><button key={value} disabled={creating} aria-pressed={!trash&&filter===value} onClick={()=>{setTrash(false);setFilter(value);}}>{tr(label)}</button>)}
         <button disabled={creating} aria-pressed={trash} onClick={()=>{setTrash(true);setFilter('all');}}>{tr('Papierkorb')}</button>
       </div>
+      {trash&&!query&&visibleRows.length>0&&<button disabled={!canCreate||busy} onClick={()=>void act(()=>purge.ask({all:true}))}>{tr('Papierkorb leeren')}</button>}
       <input type="search" aria-label={tr('Aufgaben suchen')} placeholder={tr('Aufgaben suchen …')} value={query} onChange={e=>setQuery(e.target.value)}/>
       <button disabled={busy||creating} onClick={()=>void act(async()=>{await load();if(selected){cache.current.delete(selected.id+':'+selected.revision);const value=await api<InboxTask>('/inbox/tasks/'+selected.id);if(alive.current){setSelected(value);setReload(v=>v+1);}}})}><RefreshCw size={16}/>{tr('Aktualisieren')}</button>
       <button className="primary" ref={newTaskButton} disabled={busy||creating||!canCreate} onClick={()=>{setEditingId(null);setEditingRevision(0);setDraft(emptyTask());setCreating(true);setError('');}}><Plus size={16}/>{tr('Neue Aufgabe')}</button>
@@ -121,10 +124,11 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
           {bodyError?<p className="error" role="alert">{tr(bodyError)} <button onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button></p>:reading||selected.state==='ready'&&!hasBody?<p role="status">{tr('Aufgabeninhalt wird geladen …')}</p>:selected.state==='ready'&&<div className="inbox-body">{cache.current.get(selected.id+':'+selected.revision)||tr('Ohne weiteren Inhalt.')}</div>}
           {selected.state==='ready'&&!selected.trashed&&<section className="li-task-automation-start"><div><h3><Workflow size={17}/>{tr('Von Lumen begleiten lassen')}</h3><p className="muted">{tr('Einmal einrichten. Danach arbeitet Lumen nach deinem Zeitplan.')}</p></div><button disabled={!canCreate||busy||reading||!hasBody||!!bodyError} onClick={()=>{setTemplate('');setAutomating(true);}}>{tr('Automatisieren')}</button></section>}
           <div className="inline-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={!canCreate||busy||reading||!hasBody||!!bodyError} onClick={()=>{setEditingId(selected.id);setEditingRevision(selected.revision);setDraft({operation_id:crypto.randomUUID(),title:selected.title,body,due:selected.due||'',source_id:selected.source_id});setCreating(true);}}>{tr('Bearbeiten')}</button>}{selected.state==='ready'&&!selected.trashed&&<button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>void change({done:!selected.done})}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
-            <button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void change({trashed:!selected.trashed});}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button></div>
+            <button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void change({trashed:!selected.trashed});}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button>{selected.trashed&&<button disabled={!canCreate||busy||mutating.includes(selected.id)} onClick={()=>void act(()=>purge.ask({ids:[selected.id]}))}>{tr('Endgültig löschen')}</button>}</div>
           {selected.state==='ready'&&!selected.trashed&&<InChat kind="inbox_task" id={selected.id} title={selected.title}/>}
           <p className="muted">{tr('Aufgaben im Papierkorb bleiben erhalten und lassen sich wiederherstellen. Wiederherstellen führt nichts aus.')}</p>
         </>:<Empty icon={ListTodo} title={tr('Eine Aufgabe auswählen')} text={tr('Hier findest du Inhalt, Fälligkeit und Status deiner persönlichen Aufgabe.')}/>}</section>
     </div>}
+    {purge.dialog}
   </section>;
 }

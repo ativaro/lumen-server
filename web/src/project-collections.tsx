@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search } from "lucide-react";
+import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search, Trash2 } from "lucide-react";
 import { api, type Task } from "./api";
 import { gone, lastRead } from "./read-requests";
-import { tr, locale } from "./i18n";
+import { counted, tr, locale } from "./i18n";
 import { PageTitle } from "./ui";
 import "./projects.css";
 import "./project-collections.css";
 import { ProjectJournal, type QuestionOptions, type JournalView } from "./project-journal";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
+import { usePurge } from "./purge";
 import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
@@ -17,6 +18,17 @@ type Resource = { output?:Pick<Resource,"id"|"title"|"kind"|"format"|"state">;id
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };
+
+/** How many people lose the projects that are about to be deleted for good. */
+function LosingMembers({ ids }: { ids: string[] }) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    void Promise.all(ids.map(id => api<{ owner_id: string; items: { id: string }[] }>(`/project-collections/${id}/members`)))
+      .then(all => setCount(new Set(all.flatMap(members => members.items.map(person => person.id).filter(id => id !== members.owner_id))).size))
+      .catch(() => {});
+  }, [ids.join()]);
+  return count ? <p>{counted(count, "1 Mitglied verliert den Eintrag.", "{0} Mitglieder verlieren den Eintrag.")}</p> : null;
+}
 
 export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, openResource }: {
   initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
@@ -44,6 +56,11 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   const [loading, setLoading] = useState(true);
   const writable = !!data && data.project.role !== "reader";
   const editable = writable && !data?.project.archived;
+  const purge = usePurge("projects", refused => {
+    // The opened project is gone now, unless the server refused.
+    if (!refused && selected) { setSelected(""); onSelect(""); setData(null); }
+    setRefresh(x => x + 1);
+  }, (ids, goes) => <><LosingMembers ids={ids}/>{goes > 0 && <p>{counted(goes, "1 Aufgabe oder Vorhaben wird mitgelöscht.", "{0} Aufgaben und Vorhaben werden mitgelöscht.")}</p>}</>);
   const unavailable=useCallback((message:string)=>{setData(null);setChat(null);setMembers(false);setTrash(null);setProjects(rows=>rows.filter(row=>row.id!==selected));setError(message);},[selected]);
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
@@ -203,6 +220,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
           <button aria-pressed={!archived} onClick={() => setArchived(false)}>{tr("Aktiv")}</button>
           <button aria-pressed={archived} onClick={() => setArchived(true)}>{tr("Papierkorb")}</button>
         </div>
+        {archived && visible.length > 0 && <button className="secondary" disabled={busy} onClick={() => void action(() => purge.ask({ all: true }))}><Trash2 size={16}/>{tr("Papierkorb leeren")}</button>}
       </div>
       {loading && <p className="muted" role="status">{tr("Projekte werden geladen …")}</p>}
       <nav className="lpc-cards" aria-label={tr("Projekt auswählen")}>
@@ -220,6 +238,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       </section>}
     </section> : <div className="lpc-detail">
       <button className="lpc-back" onClick={() => selectProject("")}><ArrowLeft size={17}/>{tr("Alle Projekte")}</button>
+      {data?.project.archived && data.project.role === "manager" && <button className="secondary" disabled={busy} onClick={() => void action(() => purge.ask({ ids: [data.project.id] }))}><Trash2 size={16}/>{tr("Endgültig löschen")}</button>}
       <article aria-label={tr("Projektinhalt")}>
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
           {<ProjectJournal key={data.project.id} project={data.project} unavailable={unavailable} links={data.links} hasMore={data.next_offset !== null}
@@ -237,6 +256,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
         </>}
       </article>
     </div>}
+    {purge.dialog}
     {members && <ProjectMembers projectId={selected} close={()=>setMembers(false)} changed={()=>setRefresh(x=>x+1)} onDirty={setMembersDirty}/>}
     <dialog ref={editor} className="lp-editor" aria-label={tr(creating ? "Neues Projekt" : "Projekt bearbeiten")} onCancel={e => { e.preventDefault(); closeEditor(); }}>
       {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>

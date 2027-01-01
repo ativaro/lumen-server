@@ -1,19 +1,19 @@
-//! The preview and the final request resolve exactly the same set under the Drive writer lock.
-use super::{actor, event, lock};
+//! The preview and the final request resolve exactly the same set under the Drive writer lock. The device rule and the
+//! signature are those of every bin (`purge`). Her own Drive and the Drives of the projects she manages.
+use super::{event, lock};
 use crate::{
-    access::{Database, Device, RequestTransaction},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    file_upload::Owner,
+    file_upload::{self, Owner},
+    purge,
 };
 use axum::{
     Json,
     extract::State,
     http::{HeaderMap, Method, StatusCode},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::hmac;
 use serde_json::{Value, json};
-use sqlx::{Row, types::Json as SqlJson};
+use sqlx::Row;
 use uuid::Uuid;
 
 // Keep each statement, including its per-file FK checks, under the database deadline.
@@ -61,14 +61,44 @@ pub(crate) async fn protected_folders(
     .await?)
 }
 
+/// Whose Drive trash she may empty, among the entries named or all of it: her own and those of the projects she
+/// manages. Each with the chosen files that lie there.
+pub(crate) async fn owners(
+    tx: &mut RequestTransaction,
+    chosen: Option<&[Uuid]>,
+) -> Result<Vec<(Owner, Vec<Uuid>)>, ApiError> {
+    let rows: Vec<(Uuid, Option<Uuid>, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT (data_owner).user_id,(data_owner).project_id,
+            coalesce(array_agg(id ORDER BY id) FILTER(WHERE $1::uuid[] IS NOT NULL),'{}')
+         FROM (
+            SELECT data_owner,id FROM files WHERE trashed AND purpose='user' AND current
+              AND ($1::uuid[] IS NULL OR id=ANY($1))
+            UNION ALL SELECT data_owner,id FROM file_folders WHERE trashed AND $1::uuid[] IS NULL
+         ) t
+         WHERE CASE WHEN (data_owner).project_id IS NULL THEN (data_owner).user_id=lumen_uid()
+            ELSE lumen_data_role(data_owner)='manager' END
+         GROUP BY 1,2 ORDER BY 1,2",
+    )
+    .bind(chosen)
+    .fetch_all(tx.connection())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(user, project, files)| (Owner(user, project), files))
+        .collect())
+}
+
 struct Trash {
     versions: Vec<Uuid>,
     families: Vec<Uuid>,
     folders: Vec<Uuid>,
-    preview: Value,
-    snapshot: Vec<u8>,
+    files: Vec<Value>,
+    folder_names: Vec<String>,
+    shares: usize,
+    snapshot: Value,
     derivatives: Vec<Uuid>,
-    blocker: Option<String>,
+    /// Why nothing of it goes, and the line if it is a project's trash that stays behind.
+    blocker: Option<(String, String)>,
 }
 
 /// Only the active private library. Include a trashed Live Photo companion in the
@@ -202,7 +232,7 @@ async fn resolve(
             folder
         ]));
     }
-    if (files.is_empty() && folders.is_empty()) || chosen.is_some_and(|s| s.len() != files.len()) {
+    if chosen.is_some_and(|s| s.len() != files.len()) {
         return Err(CHANGED);
     }
     let links = tx.photo_dependents(owner, &versions).await?;
@@ -218,10 +248,12 @@ async fn resolve(
     derivatives.dedup();
     let mut ids = versions.clone();
     ids.extend_from_slice(&derivatives);
-    let blocker = if let Some((file, message)) = tx.trash_blocker(&ids).await? {
+    let blocker = if let Some((file, message, stays)) = tx.trash_blocker(&ids).await? {
         let position = *names.get(&file).ok_or(CHANGED)?;
         let name = files[position]["name"].as_str().ok_or(CHANGED)?;
-        Some(crate::english::say(crate::english::chosen(tx).await?, message).replace("{0}", name))
+        let language = crate::english::chosen(tx).await?;
+        let say = |sentence| crate::english::say(language, sentence).replace("{0}", name);
+        Some((say(message), say(stays)))
     } else {
         None
     };
@@ -237,35 +269,22 @@ async fn resolve(
     {
         return Err(IN_USE);
     }
-    let shares = sqlx::query(
-        "WITH RECURSIVE ancestors(id) AS (
-           SELECT unnest($3::uuid[]) UNION SELECT parent_id FROM file_folders f JOIN ancestors a ON a.id=f.id
-           WHERE f.parent_id IS NOT NULL
-         )
-         SELECT to_jsonb(s) AS grant_data, (resource_kind='file' OR resource_id=ANY($2)) AS direct
-         FROM drive_shares s WHERE owner_id=lumen_uid() AND
-         ((resource_kind='file' AND resource_id=ANY($1)) OR
-          (resource_kind='folder' AND resource_id IN (SELECT id FROM ancestors))) ORDER BY s.id FOR UPDATE"
-    ).bind(&families).bind(&folders).bind(&parents).fetch_all(tx.connection()).await?;
-    let mut direct = 0;
-    for row in shares {
-        if row.try_get::<bool, _>("direct")? {
-            direct += 1;
-        }
-        state.push(row.try_get::<SqlJson<Value>, _>("grant_data")?.0);
+    let mut direct = 0usize;
+    for (own, grant) in tx
+        .trash_shares(owner.1.is_some(), &families, &folders, &parents)
+        .await?
+    {
+        direct += usize::from(own);
+        state.push(grant.0);
     }
-    let snapshot = format!(
-        "lumen-drive-trash\n{}",
-        json!([owner.0, tx.session.csrf, library, selection, state])
-    )
-    .into_bytes();
-    let preview =
-        json!({"files":files, "folders":folder_names,"versions":versions.len(),"shares":direct});
+    let snapshot = json!([owner.0, owner.1, state]);
     Ok(Trash {
         versions,
         families,
         folders,
-        preview,
+        files,
+        folder_names,
+        shares: direct,
         snapshot,
         derivatives,
         blocker,
@@ -284,9 +303,8 @@ fn constrained(error: sqlx::Error) -> ApiError {
 }
 
 async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM drive_shares WHERE owner_id=lumen_uid() AND
-        ((resource_kind='file' AND resource_id=ANY($1)) OR (resource_kind='folder' AND resource_id=ANY($2)))")
-        .bind(&trash.families).bind(&trash.folders).execute(tx.connection()).await?;
+    tx.drop_trash_shares(owner.1.is_some(), &trash.families, &trash.folders)
+        .await?;
     tx.retire_photo_data(owner, &trash.versions, &trash.families, false)
         .await?;
     // One transaction. Each FK trigger runs once per deleted file, so limit the
@@ -334,15 +352,30 @@ async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Re
     event(tx, owner, "drive.purged", json!({"id":owner.0})).await
 }
 
+type Answer = (StatusCode, [(&'static str, &'static str); 1], Json<Value>);
+
+fn refused(detail: String) -> Answer {
+    (
+        StatusCode::CONFLICT,
+        [("cache-control", "no-store")],
+        Json(json!({"detail":detail})),
+    )
+}
+
 pub async fn purge(
     State(database): State<Database>,
     headers: HeaderMap,
     Json(mut body): Json<Selection>,
-) -> Result<impl axum::response::IntoResponse, ApiError> {
-    let mut tx = actor(&database, &headers, &Method::POST, false, true).await?;
-    if !matches!(tx.session.device, Device::Browser) {
-        return Err(crate::access::Error::Scope.into());
-    }
+) -> Result<Answer, ApiError> {
+    let area = if body.library.is_some() {
+        "photos"
+    } else {
+        "drive"
+    };
+    let mut tx = database
+        .begin(&headers, &Method::POST, Scope::Area(area))
+        .await?;
+    purge::person(&mut tx).await?;
     match (body.all, &mut body.files) {
         (Some(true), None) => (),
         (None, Some(files)) if !files.is_empty() => {
@@ -353,34 +386,110 @@ pub async fn purge(
         }
         _ => return Err(invalid()),
     }
-    let owner = Owner(tx.session.id, None);
-    lock(&mut tx, &owner).await?;
-    let mut trash = resolve(&mut tx, &owner, body.files.as_deref(), body.library).await?;
-    if let Some(detail) = trash.blocker {
-        return Ok((
-            StatusCode::CONFLICT,
-            [("cache-control", "no-store")],
-            Json(json!({"detail":detail})),
-        ));
+    // Her phone and the chat window of her desktop: only with the device's right, and against its revocation.
+    if !matches!(tx.session.device, crate::access::Device::Browser) {
+        file_upload::mobile_lock(&mut tx, body.library.is_some()).await?;
     }
-    let secret = std::env::var("LUMEN_SECRET_KEY")
-        .ok()
-        .filter(|s| s.len() >= 32)
-        .ok_or(crate::access::Error::Database)?;
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    if let Some(token) = body.confirmation {
-        let signature = URL_SAFE_NO_PAD.decode(token).map_err(|_| CHANGED)?;
-        hmac::verify(&key, &trash.snapshot, &signature).map_err(|_| CHANGED)?;
-        remove(&mut tx, &owner, &trash).await?;
-        trash.preview = json!({"deleted":true});
+    let chosen = body.files.as_deref();
+    let scope = if body.library.is_some() {
+        // The private Photos library alone, as before.
+        let me = Owner(tx.session.id, None);
+        vec![(me, chosen.unwrap_or_default().to_vec())]
     } else {
-        trash.preview["confirmation"] =
-            json!(URL_SAFE_NO_PAD.encode(hmac::sign(&key, &trash.snapshot).as_ref()));
+        owners(&mut tx, chosen).await?
+    };
+    if chosen.is_some_and(|c| c.len() != scope.iter().map(|(_, f)| f.len()).sum::<usize>()) {
+        return Err(CHANGED);
     }
+    for (owner, _) in &scope {
+        lock(&mut tx, owner).await?;
+    }
+    let language = crate::english::chosen(&mut tx).await?;
+    let mut bins = Vec::new();
+    let (mut files, mut folders, mut versions, mut shares) = (Vec::new(), Vec::new(), 0, 0);
+    let mut state = Vec::new();
+    // A project's trash something holds stays behind when everything is asked for, and is named.
+    let mut stays = Vec::new();
+    for (owner, of_owner) in scope {
+        // The role again, now that the lock holds it still.
+        let project: Option<String> = match owner.1 {
+            None => None,
+            Some(id) => sqlx::query_scalar(
+                "SELECT title FROM project_collections WHERE id=$1 AND lumen_collection_role(id)='manager'",
+            )
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?
+            .map(Some)
+            .ok_or(CHANGED)?,
+        };
+        let selection = chosen.map(|_| of_owner.as_slice());
+        let left_out = owner.1.filter(|_| chosen.is_none()).zip(project.as_deref());
+        let mut trash = match (
+            resolve(&mut tx, &owner, selection, body.library).await,
+            left_out,
+        ) {
+            (Err(error), Some((id, title))) if error.1 == IN_USE.1 => {
+                let line =
+                    "Projekt „{0}“: Ein Eintrag wird noch verwendet. Sein Papierkorb bleibt.";
+                let reason = crate::english::say(language, line).replace("{0}", title);
+                stays.push(json!({"id":id,"name":title,"reason":reason}));
+                continue;
+            }
+            (trash, _) => trash?,
+        };
+        if let Some((detail, reason)) = trash.blocker.take() {
+            let Some((id, title)) = left_out else {
+                return Ok(refused(detail));
+            };
+            stays.push(json!({"id":id,"name":title,"reason":reason.replace("{1}", title)}));
+            continue;
+        }
+        if trash.files.is_empty() && trash.folder_names.is_empty() {
+            continue;
+        }
+        if let Some(title) = project {
+            let title = crate::english::say(language, "Projekt „{0}“").replace("{0}", &title);
+            for file in &mut trash.files {
+                file["project"] = json!(title);
+            }
+            for name in &mut trash.folder_names {
+                *name = format!("{name} · {title}");
+            }
+        }
+        files.append(&mut trash.files);
+        folders.append(&mut trash.folder_names);
+        versions += trash.versions.len();
+        shares += trash.shares;
+        state.push(std::mem::take(&mut trash.snapshot));
+        bins.push((owner, trash));
+    }
+    if bins.is_empty() {
+        return match stays.first().and_then(|s| s["reason"].as_str()) {
+            Some(reason) => Ok(refused(reason.to_owned())),
+            None => Err(CHANGED),
+        };
+    }
+    let message = format!(
+        "lumen-drive-trash\n{}",
+        json!([tx.session.id, tx.session.csrf, body.library, chosen, state])
+    );
+    let answer = if let Some(confirmation) = &body.confirmation {
+        if !purge::signed(message.as_bytes(), confirmation)? {
+            return Err(CHANGED);
+        }
+        for (owner, trash) in &bins {
+            remove(&mut tx, owner, trash).await?;
+        }
+        json!({"deleted":true})
+    } else {
+        json!({"files":files, "folders":folders,"versions":versions,"shares":shares,"stays":stays,
+            "confirmation":purge::sign(message.as_bytes())?})
+    };
     tx.commit().await?;
     Ok((
         StatusCode::OK,
         [("cache-control", "no-store")],
-        Json(trash.preview),
+        Json(answer),
     ))
 }

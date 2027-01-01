@@ -87,6 +87,9 @@ pub async fn list(
     }
     tx.commit().await?;
     let q = params.get("q").map(String::as_str).unwrap_or("");
+    // Notes asks with `tasks=app` for the list without what the Infrastructure app keeps as
+    // tasks; a search still finds them, and every other reader gets everything.
+    let hide = kind == "note" && q.is_empty() && params.get("tasks").is_some_and(|v| v == "app");
     let collection = params.get("collection").cloned();
     let category = params.get("memory_category").cloned();
     let offset = params
@@ -122,6 +125,12 @@ pub async fn list(
     let mut after = None::<(String, Uuid)>;
     let mut scanned = 0usize;
     let mut skipped = 0i64;
+    let mut hidden = Vec::<Uuid>::new();
+    if hide {
+        let mut tx = db.begin(&headers, &Method::GET, Scope::Area(area)).await?;
+        hidden = crate::infrastructure_guides::task_notes(&mut tx).await?;
+        tx.commit().await?;
+    }
     loop {
         let mut tx = db.begin(&headers, &Method::GET, Scope::Area(area)).await?;
         let rows: Vec<(Uuid,String,SqlJson<Value>)> = sqlx::query_as(r#"
@@ -134,10 +143,11 @@ pub async fn list(
              OR ($5='profile' AND coalesce(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND coalesce(memory_meta->>'scope','global')='global')
              OR ($5='correction' AND memory_meta->>'correction'='true'))))
           AND ($6::text IS NULL OR updated < $6::text::timestamptz OR (updated=$6::text::timestamptz AND id>$7))
+          AND d.id<>ALL($10)
           ORDER BY updated DESC,id LIMIT $8 OFFSET $9
         "#).bind(kind).bind(&query).bind(&collection).bind(ai_only).bind(&category)
           .bind(after.as_ref().map(|v|v.0.as_str())).bind(after.as_ref().map(|v|v.1))
-          .bind(if tagged {25i64} else {100}).bind(if tagged {0} else {offset})
+          .bind(if tagged {25i64} else {100}).bind(if tagged {0} else {offset}).bind(&hidden)
           .fetch_all(tx.connection()).await?;
         tx.commit().await?;
         let last = rows.last().map(|(id, updated, _)| (updated.clone(), *id));

@@ -371,18 +371,21 @@ async fn close(
     settle(tx, &ids).await
 }
 
+/// An execution that never reported back: id, state, detail, the steps under a Dauerfreigabe, system and task.
+type Unsettled = (Uuid, String, String, Option<SqlJson<Value>>, Uuid, String);
+
 /// What time did on its own: an open proposal past its time has expired, and an execution that
 /// did not report back within twelve minutes (two more than a command may take; the API was
 /// restarted) is of unknown outcome, one of a plan that only reads failed. Called before proposals are shown or decided.
 pub(crate) async fn expire(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     close(tx, false, None, "Nicht rechtzeitig entschieden.").await?;
-    let unsettled: Vec<(Uuid, String, String, Option<SqlJson<Value>>)> = sqlx::query_as("UPDATE infrastructure_proposals SET state=CASE WHEN steps @> '[{\"kind\":\"changes\"}]' THEN 'uncertain' ELSE 'failed' END,finished=now(),detail=CASE WHEN steps @> '[{\"kind\":\"changes\"}]' THEN $1 ELSE $2 END WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '12 minutes' RETURNING id,state,detail,CASE WHEN standing_id IS NOT NULL THEN steps END")
+    let unsettled: Vec<Unsettled> = sqlx::query_as("UPDATE infrastructure_proposals SET state=CASE WHEN steps @> '[{\"kind\":\"changes\"}]' THEN 'uncertain' ELSE 'failed' END,finished=now(),detail=CASE WHEN steps @> '[{\"kind\":\"changes\"}]' THEN $1 ELSE $2 END WHERE user_id=lumen_uid() AND state='executing' AND started<now()-interval '12 minutes' RETURNING id,state,detail,CASE WHEN standing_id IS NOT NULL THEN steps END,system_id,guide")
         .bind("Die Ausführung hat sich nicht zurückgemeldet. Ob der Befehl lief, ist unklar: Prüfe das System.")
         .bind("Die Ausführung hat sich nicht zurückgemeldet. Der Plan sollte nur lesen. Lass Lumen noch einmal nachsehen.")
         .fetch_all(tx.connection())
         .await?;
     // A run under a Dauerfreigabe that never reported back lets it rest, as one that did not end well.
-    for (id, state, mut detail, steps) in unsettled {
+    for (id, state, mut detail, steps, system, guide) in unsettled {
         if let Some(SqlJson(steps)) = steps {
             crate::infrastructure_standing::at_account(&mut detail, &steps);
             sqlx::query("UPDATE infrastructure_proposals SET detail=left($2,500) WHERE id=$1")
@@ -392,6 +395,21 @@ pub(crate) async fn expire(tx: &mut RequestTransaction) -> Result<(), ApiError> 
                 .await?;
         }
         crate::infrastructure_standing::ended(tx, id, &state, &detail).await?;
+        let entry = format!(
+            "\n### {} UTC · {}\n\n- Ausgang: {}. {detail}\n",
+            log_time(tx).await?,
+            if guide.is_empty() {
+                "Plan von Lumen"
+            } else {
+                &guide
+            },
+            if state == "failed" {
+                "fehlgeschlagen"
+            } else {
+                "unklar"
+            },
+        );
+        enter_log(tx, system, &entry, None).await?;
     }
     // A plan of a run that never got its turn (the API was restarted) was not sent.
     sqlx::query("UPDATE infrastructure_proposals SET state='expired',finished=now(),detail='Nicht ausgeführt: Der Lauf wurde unterbrochen, bevor dieser Plan an der Reihe war.' WHERE user_id=lumen_uid() AND state='executing' AND started IS NULL AND decided<now()-interval '4 hours'")
@@ -2626,7 +2644,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',coalesce(d.granted_name,a.granted_name),'granted',to_char(coalesce(d.granted,a.granted) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'standing',d.guide,'task',p.task_id,'steps',p.steps) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id LEFT JOIN infrastructure_standing d ON d.id=p.standing_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system',s.id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',coalesce(d.granted_name,a.granted_name),'granted',to_char(coalesce(d.granted,a.granted) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'standing',d.guide,'task',p.task_id,'steps',p.steps) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id LEFT JOIN infrastructure_standing d ON d.id=p.standing_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -2697,18 +2715,20 @@ async fn finish(
         report.join("\n"),
     );
     let mut tx = db.mcp_actor(owner).await?;
-    let logged = match row["note"].as_str().and_then(|id| id.parse().ok()) {
-        Some(note) => log(&mut tx, note, &entry).await,
-        None => Err(invalid()),
+    let system = row["system"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    // Whatever becomes of the entry, the plan is settled below.
+    let logged = match enter_log(&mut tx, system, &entry, None).await {
+        Ok(written) => tx.commit().await.is_ok() && written,
+        Err(_) => false,
     };
-    if logged.is_ok() {
-        tx.commit().await?;
-    }
     let mut result = result;
     if !result.is_object() {
         result = json!({});
     }
-    result["logged"] = json!(logged.is_ok());
+    result["logged"] = json!(logged);
     // Steps the run did not reach are marked as not sent.
     let mut tx = db.mcp_actor(owner).await?;
     sqlx::query("UPDATE infrastructure_proposals p SET state=$2,detail=left($3,500),result=$4,finished=now(),steps=(SELECT jsonb_agg(CASE WHEN step->>'state' IN ('waiting','running') THEN step||'{\"state\":\"skipped\"}' ELSE step END) FROM jsonb_array_elements(p.steps) step) WHERE p.id=$1 AND p.state='executing'")
@@ -2725,12 +2745,180 @@ async fn finish(
     }
     crate::infrastructure_incidents::finished(&mut tx, id).await?;
     tx.commit().await?;
-    logged
+    Ok(())
+}
+
+/// The time as an entry of the change log names it.
+pub(crate) async fn log_time(tx: &mut RequestTransaction) -> Result<String, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI')")
+            .fetch_one(tx.connection())
+            .await?,
+    )
+}
+
+/// Every entry of a system's change log is written here, by the server in the owner's name (the
+/// caller's transaction acts for the owner). An entry that cannot be written, in a full note above
+/// all, takes nothing else with it: `false`, and the owner is told once until one fits again.
+/// `once` (day, line): not again when the last check entry already says this line of this day.
+pub(crate) async fn enter_log(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    entry: &str,
+    once: Option<(&str, &str)>,
+) -> Result<bool, ApiError> {
+    let row: Option<(Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT note_id,name FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(system)
+    .fetch_optional(tx.connection())
+    .await?;
+    // A system entered before the one collection has no note.
+    let Some((Some(note), name)) = row else {
+        return Ok(false);
+    };
+    sqlx::query("SAVEPOINT change_log")
+        .execute(tx.connection())
+        .await?;
+    // The server's own write in the owner's name, also in a request of somebody the Bestand is shared
+    // with. What the entry holds is what the transaction already says: a run's tool its run's, a
+    // background writer nothing and so foreign (migration 318).
+    let member: String = sqlx::query_scalar(
+        "SELECT coalesce(current_setting('lumen.infrastructure_member',true),'')",
+    )
+    .fetch_one(tx.connection())
+    .await?;
+    set_member(tx, "").await?;
+    let written = log(tx, note, entry, once).await;
+    let mut full = false;
+    if written.is_ok() {
+        set_member(tx, &member).await?;
+    } else {
+        sqlx::query("ROLLBACK TO SAVEPOINT change_log")
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("RELEASE SAVEPOINT change_log")
+        .execute(tx.connection())
+        .await?;
+    if written.is_err() {
+        // Room for the entry and, where the owner took it out, the heading.
+        full = sqlx::query_scalar("SELECT coalesce((SELECT length(body)+$2>199950 FROM documents WHERE id=$1 AND NOT deleted),false)")
+            .bind(note)
+            .bind(i32::try_from(entry.chars().count()).unwrap_or(i32::MAX / 2))
+            .fetch_one(tx.connection())
+            .await?;
+    }
+    // A check not said again wrote nothing, so it says nothing about the room in the note either.
+    if matches!(written, Ok(false)) {
+        return Ok(true);
+    }
+    // The notice never takes the run, the page or the plan with it either.
+    sqlx::query("SAVEPOINT change_log_notice")
+        .execute(tx.connection())
+        .await?;
+    if told(tx, system, &name, note, written.is_ok(), full)
+        .await
+        .is_err()
+    {
+        sqlx::query("ROLLBACK TO SAVEPOINT change_log_notice")
+            .execute(tx.connection())
+            .await?;
+        eprintln!(
+            "{}",
+            json!({"event":"infrastructure.log.untold","system":system})
+        );
+    }
+    sqlx::query("RELEASE SAVEPOINT change_log_notice")
+        .execute(tx.connection())
+        .await?;
+    Ok(written.is_ok())
+}
+
+async fn set_member(tx: &mut RequestTransaction, member: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT set_config('lumen.infrastructure_member',$1,true)")
+        .bind(member)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// One notice per system while its log takes no entry; an entry that fits again settles it.
+async fn told(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    name: &str,
+    note: Uuid,
+    written: bool,
+    full: bool,
+) -> Result<(), ApiError> {
+    use crate::notification_delivery::{self as delivery, Mode, Notice};
+    let key = format!("infrastructure-log:{system}");
+    if written {
+        // Settled only with clear room again: a short line may still fit where a plan's entry did not.
+        sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved AND EXISTS(SELECT 1 FROM documents WHERE id=$2 AND length(body)<190000)")
+            .bind(&key)
+            .bind(note)
+            .execute(tx.connection())
+            .await?;
+        return Ok(());
+    }
+    if sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved)",
+    )
+    .bind(&key)
+    .fetch_one(tx.connection())
+    .await?
+    {
+        return Ok(());
+    }
+    let body = if full {
+        format!(
+            "Ein Eintrag ins Änderungsprotokoll von „{name}“ ist nicht gelungen. Eine Notiz hält höchstens 200 000 Zeichen: Kürze in Notes ältere Einträge."
+        )
+    } else {
+        format!(
+            "Ein Eintrag ins Änderungsprotokoll von „{name}“ ist nicht gelungen. Sieh in Notes nach der Notiz des Systems."
+        )
+    };
+    // The owner's alone: only they can make room, and people the Bestand is shared with learn nothing new.
+    let prefs = delivery::settings(tx).await?;
+    delivery::publish_as(
+        tx,
+        Notice {
+            task_id: None,
+            title: &format!("Infrastruktur: Änderungsprotokoll von „{name}“"),
+            body: &body,
+            kind: "problem",
+            key: &key,
+            origin: json!({"kind":"infrastructure","id":system}),
+            attention: true,
+            proactive: false,
+            visible: jiff::Timestamp::now(),
+        },
+        &prefs,
+        Mode::Immediate,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether the last check entry of the log already says `line` on `day`.
+fn repeats(body: &str, (day, line): (&str, &str)) -> bool {
+    body.rfind(" UTC · Geprüft\n").is_some_and(|at| {
+        let head = body[..at].rsplit("### ").next().unwrap_or_default();
+        head.starts_with(day) && body[at..].lines().nth(2) == Some(line)
+    })
 }
 
 /// Append an entry to the system's note, whose last section is its change log.
 // one note per system; start a second note when a log ever nears the size a note may have.
-async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(), ApiError> {
+async fn log(
+    tx: &mut RequestTransaction,
+    note: Uuid,
+    entry: &str,
+    once: Option<(&str, &str)>,
+) -> Result<bool, ApiError> {
     use crate::document_write::{Write, edit_in};
     let owner = crate::file_upload::Owner(tx.session.id, None);
     let found: Option<(String, String, i32)> = sqlx::query_as("SELECT title,body,revision FROM documents WHERE id=$1 AND kind='note' AND NOT deleted AND data_owner=$2::text::lumen_data_owner")
@@ -2739,6 +2927,9 @@ async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(),
         .fetch_optional(tx.connection())
         .await?;
     let (title, body, revision) = found.ok_or_else(invalid)?;
+    if once.is_some_and(|once| repeats(&body, once)) {
+        return Ok(false);
+    }
     // The owner may have taken the heading out: the log gets it back.
     let heading = if body.contains(&format!("## {LOG}")) {
         String::new()
@@ -2750,7 +2941,7 @@ async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(),
         false,
     )?;
     edit_in(tx, note, &owner, &write, false).await?;
-    Ok(())
+    Ok(true)
 }
 
 /// `POST /api/infrastructure/proposals/{id}/decline`: the owner says no. Nothing runs.

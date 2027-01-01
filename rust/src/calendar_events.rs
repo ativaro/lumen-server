@@ -444,6 +444,10 @@ pub async fn move_to_bin(
     } else {
         "_trashed_from"
     };
+    // Deleted for good: it lies in the bin for ever.
+    if !row["purged"].is_null() {
+        return Err(CHANGED);
+    }
     let previous = row["payload"][marker] == revision
         && row["revision"].as_i64() == Some(i64::from(revision) + 1);
     let trashed = row["payload"]["_trashed"] == true;
@@ -495,7 +499,7 @@ pub async fn bin(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE calendar_id=$1 AND (payload->>'_trashed'='true' OR EXISTS(SELECT 1 FROM jsonb_each(coalesce(payload->'_exceptions','{}'::jsonb)) x WHERE x.value->>'cancelled'='true')) AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 21")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE calendar_id=$1 AND purged IS NULL AND (payload->>'_trashed'='true' OR EXISTS(SELECT 1 FROM jsonb_each(coalesce(payload->'_exceptions','{}'::jsonb)) x WHERE x.value->>'cancelled'='true' AND x.value->>'purged' IS NULL)) AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 21")
         .bind(calendar).bind(page.after).fetch_all(tx.connection()).await?;
     let mut items = Vec::new();
     for row in rows.iter().take(20) {
@@ -506,7 +510,7 @@ pub async fn bin(
             let mut entries = exceptions.iter().collect::<Vec<_>>();
             entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
             for (key, value) in entries {
-                if value["cancelled"] == true {
+                if value["cancelled"] == true && value["purged"] != true {
                     let event = &value["event"];
                     items.push(json!({"id":row["id"],"calendar_id":calendar,"revision":row["revision"],"occurrence_key":key,"title":event.get("title").unwrap_or(&row["payload"]["title"]),"start":event.get("start").unwrap_or(&json!(key)),"end":event["end"],"repeat":"none"}));
                 }

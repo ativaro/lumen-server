@@ -1401,6 +1401,49 @@ fn counted(count: i64, word: &str) -> String {
     )
 }
 
+/// The finished check of one system in its change log: the day and the three states, no output.
+/// A result unchanged since the day's last check entry is not said again, so checks every few
+/// minutes leave one line a day and one per change.
+async fn entered(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    system: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let Some(system) = system else {
+        return Ok(());
+    };
+    let states: Vec<(String, String)> = sqlx::query_as("SELECT aspect,grade FROM infrastructure_states WHERE user_id=lumen_uid() AND task_id=$1 AND system_id=$2 AND object_id IS NULL")
+        .bind(task)
+        .bind(system)
+        .fetch_all(tx.connection())
+        .await?;
+    let said: Vec<String> = [
+        ("stability", "Stabilität"),
+        ("performance", "Performance"),
+        ("security", "Sicherheit"),
+    ]
+    .iter()
+    .filter_map(|(aspect, word)| {
+        let (_, grade) = states.iter().find(|(held, _)| held == aspect)?;
+        let grade = match grade.as_str() {
+            "ok" => "in Ordnung",
+            "notice" => "Hinweis",
+            "important" => "Wichtig",
+            _ => "unbekannt",
+        };
+        Some(format!("{word}: {grade}"))
+    })
+    .collect();
+    if said.len() < 3 {
+        return Ok(());
+    }
+    let now = crate::infrastructure_changes::log_time(tx).await?;
+    let line = format!("- {}", said.join(" · "));
+    let entry = format!("\n### {now} UTC · Geprüft\n\n{line}\n");
+    crate::infrastructure_changes::enter_log(tx, system, &entry, Some((&now[..10], &line))).await?;
+    Ok(())
+}
+
 /// A run has completed (`task`, in the transaction that completed it). Without a report of its own that it assessed a
 /// system completely, nothing happens. With one: the findings and notices that no longer hold are removed, and for each
 /// system it covered, one notice in the server's fixed words with the number of open findings per grade, under one key
@@ -1447,6 +1490,9 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
     .bind(task)
     .fetch_all(tx.connection())
     .await?;
+    for SqlJson(row) in &rows {
+        entered(tx, task, row["id"].as_str().and_then(|id| id.parse().ok())).await?;
+    }
     for SqlJson(row) in rows {
         let key = format!(
             "infrastructure-findings:{}",

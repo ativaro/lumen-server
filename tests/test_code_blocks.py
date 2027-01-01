@@ -93,3 +93,8 @@ def test_a_model_step_that_waits_says_why_in_the_run():
     with connection() as db:db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s",(json.dumps(dict(provider=note)),child))
     assert step()['step_task']==dict(state='running',engine_trace=dict(provider=note))
     assert client.get(url).json()[0]['step_task']['engine_trace']['provider']==note
+
+def test_no_caller_chooses_the_key_of_a_project_tasks_run():
+    a,_=account();entry=make(a,[('manual',''),('save_note','Ergebnis')]);url='/api/code-library/'+entry['id']+'/block-runs'
+    assert a.post(url,json=dict(revision=1,testing=False,idempotency_key=f'pt:{uuid4()}:{uuid4()}')).status_code==422
+    assert a.post(url,json=dict(revision=1,testing=False,idempotency_key=uuid4().hex)).status_code==200

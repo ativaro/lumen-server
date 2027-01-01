@@ -5,6 +5,7 @@ import { InChat, openPage } from "./chat-links";
 import { gone, lastRead } from "./read-requests";
 import { locale, tr, useLanguage } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
+import { usePurge } from "./purge";
 import { Empty, PageTitle } from "./ui";
 import "./bookmarks.css";
 
@@ -116,6 +117,11 @@ export function Bookmarks({ jump }: { jump?: string }) {
     return () => { document.removeEventListener("visibilitychange", back); document.removeEventListener("keydown", slash); };
   }, [refresh]);
 
+  const purge = usePurge("bookmarks", refused => {
+    if (!refused) setStatus(tr("Endgültig gelöscht."));
+    void refresh();
+  });
+
   async function save(change: Record<string, unknown>, done: string) {
     setBusy(true); setStatus("");
     try {
@@ -127,15 +133,9 @@ export function Bookmarks({ jump }: { jump?: string }) {
     finally { setBusy(false); }
   }
 
-  async function purge(question: string, which = "") {
-    if (!confirm(question)) return;
+  function forever(target: { all: true } | { ids: string[] }) {
     setBusy(true); setStatus("");
-    try {
-      await api("/bookmarks/trash" + which, undefined, "DELETE");
-      setStatus(tr("Endgültig gelöscht."));
-      void refresh();
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    void purge.ask(target).finally(() => setBusy(false));
   }
 
   // A request to Lumen is an ordinary conversation, the same as one typed there; the page only starts it.
@@ -227,11 +227,12 @@ export function Bookmarks({ jump }: { jump?: string }) {
         <span>{tile.name} <small>{wrappable(host(tile.url))}</small></span>
         <span className="bm-trash-actions">
           <button className="secondary" disabled={busy} onClick={() => void save({ id: tile.id, trashed: false }, "Zurückgeholt.")}>{tr("Zurückholen")}</button>
-          <button className="secondary bm-forever" disabled={busy} onClick={() => void purge(say("„{0}“ endgültig löschen? Das lässt sich nicht zurückholen.", tile.name), "?id=" + tile.id)}>{tr("Endgültig löschen")}</button>
+          <button className="secondary bm-forever" disabled={busy} onClick={() => forever({ ids: [tile.id] })}>{tr("Endgültig löschen")}</button>
         </span>
       </li>)}</ul>
-      {trash.length > 1 && <button className="secondary bm-forever" disabled={busy} onClick={() => void purge(say("{0} Lesezeichen im Papierkorb endgültig löschen? Das lässt sich nicht zurückholen.", trash.length))}>{tr("Papierkorb leeren")}</button>}
+      {trash.length > 0 && <button className="secondary bm-forever" disabled={busy} onClick={() => forever({ all: true })}>{tr("Papierkorb leeren")}</button>}
     </details>}
+    {purge.dialog}
 
     {open?.edit && <Modal key={"edit" + open.id} close={() => setOpen(null)}>
       <form onSubmit={event => void submit(event)}>

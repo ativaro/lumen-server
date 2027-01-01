@@ -365,31 +365,6 @@ def test_a_run_nobody_watches_writes_sentences_and_changes_nothing_else(isolated
     assert (now["note"], now["name"], now["url"], page(owner)["trash"]) == ("Letzte Sicherung heute 3 Uhr.", "Speicher", "https://speicher.example/", [])
 
 
-def purge(client, tile=None, **kwargs):
-    return client.delete(PAGE + "/trash" + (f"?id={tile['id']}" if tile else ""), **kwargs)
-
-
-def test_only_what_is_in_the_trash_is_deleted_for_good_and_only_by_its_person(isolated_database):
-    owner, user = account()
-    other, _ = account()
-    kept, one, two = saved(owner, *[dict(url=f"https://{name}.example") for name in ("bleibt", "eins", "zwei")])
-    theirs, = saved(other, dict(url="https://fremd.example"))
-    saved(other, dict(id=theirs["id"], trashed=True))
-    saved(owner, dict(id=one["id"], trashed=True), dict(id=two["id"], trashed=True))
-    # Not a tile on the page, not another account's, not without the session's proof; a wrong word is not „all“.
-    assert purge(owner, kept).status_code == 404 and purge(owner, theirs).status_code == 404
-    assert purge(owner, one, headers={"X-Lumen-CSRF": "wrong"}).status_code == 403
-    assert owner.delete(PAGE + "/trash?ids=" + one["id"]).status_code == 400
-    # Lumen's tool moves into the trash and back; it deletes nothing for good.
-    assert refused(native_worker.running_task(user), "lumen_bookmarks_save", dict(tiles=[dict(id=one["id"], deleted=True)])) is not None
-    assert len(page(owner)["trash"]) == 2
-    assert purge(owner, one).json() == dict(removed=1) and purge(owner, one).status_code == 404
-    assert [tile["id"] for tile in page(owner)["trash"]] == [two["id"]]
-    assert purge(owner).json() == dict(removed=1) and purge(owner).json() == dict(removed=0)
-    assert [tile["id"] for tile in page(owner)["tiles"]] == [kept["id"]] and page(owner)["trash"] == []
-    assert [tile["id"] for tile in page(other)["trash"]] == [theirs["id"]]
-
-
 def system(user):
     """A synthetic system of the person in Infrastruktur."""
     identity = uuid4()

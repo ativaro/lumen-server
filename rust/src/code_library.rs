@@ -44,6 +44,14 @@ pub async fn authority(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// An automation that is an Inbox rule: a block flow that a message or an appointment starts. `e` is `code_library`.
+macro_rules! rule {
+    () => {
+        "e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind' IN ('message','calendar') ELSE false END"
+    };
+}
+pub(crate) use rule;
+
 pub(crate) async fn inbox_list(
     tx: &mut RequestTransaction,
     offset: i64,
@@ -56,7 +64,9 @@ pub(crate) async fn inbox_list(
         selection!(
             "jsonb_build_object('id',e.id,'kind',e.kind,'title',e.title,'description',e.description,'project_id',e.project_id,'favorite',e.favorite,'archived',e.archived,'revision',e.revision,'created',e.created,'updated',e.updated,'last_used',e.last_used,'last_task',e.last_task,'definition','{}'::jsonb)"
         ),
-        " WHERE e.archived=$1 AND e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind' IN ('message','calendar') ELSE false END ORDER BY e.last_used DESC NULLS LAST,e.updated DESC,e.id LIMIT 101 OFFSET $2"
+        " WHERE e.archived=$1 AND e.purged IS NULL AND ",
+        rule!(),
+        " ORDER BY e.last_used DESC NULLS LAST,e.updated DESC,e.id LIMIT 101 OFFSET $2"
     );
     let mut rows: Vec<Json<Value>> = sqlx::query_scalar(query)
         .bind(archived)
@@ -79,7 +89,7 @@ pub(crate) async fn inbox_list(
 pub async fn entry(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Json<Value> = sqlx::query_scalar(concat!(
         selection!("(to_jsonb(e)-'owner_id')"),
-        " WHERE e.id=$1"
+        " WHERE e.id=$1 AND e.purged IS NULL"
     ))
     .bind(id)
     .fetch_optional(tx.connection())
@@ -553,7 +563,7 @@ pub(crate) async fn list_value(
         _ => "e.last_used DESC NULLS LAST,e.updated DESC,e.id",
     };
     let sql = format!(
-        "{} WHERE e.archived=$1 AND ($2='' OR e.kind=$2) AND (cardinality($3::text[])=0 OR e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind'=ANY($3) ELSE false END) AND ($4='' OR $4='routine' AND ({ROUTINE}) OR $4='automation' AND e.kind='automation' AND NOT ({ROUTINE})) AND ($5::text IS NULL OR $5='none' AND e.project_id IS NULL OR $5='id' AND e.project_id=$6) AND (NOT $7 OR e.favorite) AND (NOT $8 OR t.state IN ('failed','waiting_approval','interrupted','waiting_device')) AND ($9='' OR position(lower($9) in lower(e.title||' '||e.description))>0) ORDER BY {order} LIMIT 101 OFFSET $10",
+        "{} WHERE e.archived=$1 AND e.purged IS NULL AND ($2='' OR e.kind=$2) AND (cardinality($3::text[])=0 OR e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind'=ANY($3) ELSE false END) AND ($4='' OR $4='routine' AND ({ROUTINE}) OR $4='automation' AND e.kind='automation' AND NOT ({ROUTINE})) AND ($5::text IS NULL OR $5='none' AND e.project_id IS NULL OR $5='id' AND e.project_id=$6) AND (NOT $7 OR e.favorite) AND (NOT $8 OR t.state IN ('failed','waiting_approval','interrupted','waiting_device')) AND ($9='' OR position(lower($9) in lower(e.title||' '||e.description))>0) ORDER BY {order} LIMIT 101 OFFSET $10",
         selection!(
             "jsonb_build_object('id',e.id,'kind',e.kind,'title',e.title,'description',e.description,'project_id',e.project_id,'favorite',e.favorite,'archived',e.archived,'revision',e.revision,'created',e.created,'updated',e.updated,'last_used',e.last_used,'last_task',e.last_task,'definition','{}'::jsonb)"
         )
@@ -856,7 +866,7 @@ pub(crate) async fn tool_read(call: &mut crate::access::ToolCall) -> Result<Valu
         revision: i32,
     }
     let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let row: Option<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'description',description,'revision',revision,'definition',definition,'kind',kind,'archived',archived) FROM code_library WHERE id=$1")
+    let row: Option<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'description',description,'revision',revision,'definition',definition,'kind',kind,'archived',archived) FROM code_library WHERE id=$1 AND purged IS NULL")
         .bind(args.entry_id).fetch_optional(call.request.connection()).await?;
     let mut row = row
         .ok_or(ApiError(

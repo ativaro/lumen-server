@@ -7,6 +7,7 @@ import {Answer} from './answer';
 import {tr,locale} from './i18n';
 import { InChat } from "./chat-links";
 import type {Project} from './project-collections';
+import {usePurge} from './purge';
 import './project-tasks.css';
 
 type Action={id:string;title:string;kind:'tool'|'automation';revision:number;description?:string;available?:boolean};
@@ -29,7 +30,10 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
   const [picking,setPicking]=useState(false),[choices,setChoices]=useState<Action[]>([]),[next,setNext]=useState<number|null>(null),[kind,setKind]=useState('tool');
   const [review,setReview]=useState<{mode:'start'|'approve';preview:Preview}|null>(null);
   const dialog=useRef<HTMLDialogElement>(null),picker=useRef<HTMLDialogElement>(null),pending=useRef(false),alive=useRef(true),intent=useRef({signature:'',key:''});
+  const [reload,setReload]=useState(0);
+  const purge=usePurge('project-tasks',()=>{setReload(n=>n+1);changed();});
   const base='/project-collections/'+project.id+'/tasks';
+  const forGood=(target:{all:true}|{ids:string[]})=>void action(()=>purge.ask(target,{project:project.id}));
   const saved=items.find(t=>t.id===draft?.id),editable=project.role!=='reader'&&!project.archived&&!draft?.archived;
   const fieldsDirty=!!draft&&!!saved&&JSON.stringify(body(draft))!==JSON.stringify(body(saved));
   const reminderDirty=!!draft&&(reminderDue!==localTime(saved?.reminder?.due)||phone!==(saved?.reminder?.phone??false));
@@ -55,7 +59,7 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
       if(selected){setDraft(selected);setReminderDue(localTime(selected.reminder?.due));setPhone(selected.reminder?.phone??false);setCustomReminder(!!selected.reminder);}
     }).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return()=>c.abort();
-  },[base,trash,initialTask]);
+  },[base,trash,initialTask,reload]);
 
   useEffect(()=>{
     if(!draft?.last_action||!draft.action?.available)return;
@@ -149,6 +153,7 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
         <header className="lpt-list-head"><h2>{tr(trash?'Aufgabenpapierkorb':'Was zu tun ist')}</h2><span>{items.filter(t=>t.done).length} / {items.length} {tr('erledigt')}</span></header>
         {!trash&&project.role!=='reader'&&!project.archived&&<form className="lpt-create" onSubmit={e=>{e.preventDefault();void action(create);}}><input aria-label={tr('Neue Aufgabe')} placeholder={tr('Neue Aufgabe …')} value={title} maxLength={160} disabled={busy} onChange={e=>setTitle(e.target.value)}/><button disabled={busy||!title.trim()}><Plus size={17}/>{tr('Hinzufügen')}</button></form>}
         {loading?<p role="status" className="muted">{tr('Aufgaben werden geladen …')}</p>:<>{!trash&&<p className="lpt-group-label">{tr('Offen')} · {items.filter(t=>!t.done).length}</p>}{rows(items.filter(t=>trash||!t.done))}{!items.length&&<p className="muted lpt-empty">{tr(trash?'Der Aufgabenpapierkorb ist leer.':'Noch keine Aufgaben. Ein Titel genügt für den Anfang.')}</p>}{!trash&&items.some(t=>t.done)&&<details className="lpt-completed" open><summary>{tr('Erledigt')} · {items.filter(t=>t.done).length}</summary>{rows(items.filter(t=>t.done))}</details>}</>}
+        {trash&&project.role==='manager'&&items.length>0&&<button className="lpt-trash-switch" disabled={busy} onClick={()=>forGood({all:true})}><Trash2 size={16}/> {tr('Papierkorb leeren')}</button>}
         <button className="lpt-trash-switch" disabled={busy} onClick={askTrash}>{trash?<ArrowLeft size={16}/>:<Trash2 size={16}/>} {tr(trash?'Zur Aufgabenliste':'Papierkorb')}</button>
       </section>
       {draft&&<aside className="lpt-detail" aria-label={tr('Aufgabe bearbeiten')}>
@@ -169,10 +174,11 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
             {editable&&<button className="lpt-unlink" disabled={busy||dirty} onClick={()=>void action(()=>link(null))}>{tr('Verknüpfung entfernen')}</button>}</>:<><button disabled={!editable||busy||dirty} onClick={()=>void action(()=>loadChoices())}><Link size={16}/>{tr('Werkzeug oder Automation verknüpfen')}</button><p className="lpt-caption">{tr('Die Aufgabe funktioniert auch ohne Code-Aktion.')}</p></>}
         </section>
         {!trash&&<InChat kind="project_task" id={draft.id} title={draft.title}/>}
-        <footer className="lpt-footer"><span>{tr(dirty?'Ungespeicherte Änderungen':'Im Projekt gespeichert')}</span>{dirty&&<button className="primary" disabled={busy||!draft.title.trim()} onClick={()=>void action(async()=>{await save();})}>{tr('Speichern')}</button>}{editable&&<button disabled={busy} onClick={()=>void action(()=>archive(saved??draft,true))}><Trash2 size={16}/>{tr('In Papierkorb')}</button>}{trash&&project.role!=='reader'&&!project.archived&&<button disabled={busy} onClick={()=>void action(()=>archive(draft,false))}><Undo2 size={16}/>{tr('Wiederherstellen')}</button>}</footer>
+        <footer className="lpt-footer"><span>{tr(dirty?'Ungespeicherte Änderungen':'Im Projekt gespeichert')}</span>{dirty&&<button className="primary" disabled={busy||!draft.title.trim()} onClick={()=>void action(async()=>{await save();})}>{tr('Speichern')}</button>}{editable&&<button disabled={busy} onClick={()=>void action(()=>archive(saved??draft,true))}><Trash2 size={16}/>{tr('In Papierkorb')}</button>}{trash&&project.role!=='reader'&&!project.archived&&<button disabled={busy} onClick={()=>void action(()=>archive(draft,false))}><Undo2 size={16}/>{tr('Wiederherstellen')}</button>}{trash&&project.role==='manager'&&<button disabled={busy} onClick={()=>forGood({ids:[draft.id]})}><Trash2 size={16}/>{tr('Endgültig löschen')}</button>}</footer>
       </aside>}
     </div>
     {notice&&<div className="lpt-notice" role="status"><span>{notice.text}</span>{notice.undo&&<button disabled={busy} onClick={()=>void action(async()=>{const t=notice.undo!;await api(base+'/'+t.id+'/archive',{revision:t.revision,archived:false},'PATCH');const r=await api<{items:ProjectTask[]}>(base+'?trashed='+trash);if(alive.current){setItems(r.items);setNotice({text:tr('Aufgabe wiederhergestellt.')});changed();}})}>{tr('Zurücknehmen')}</button>}</div>}
+    {purge.dialog}
     <dialog ref={picker} className="lpt-dialog" aria-labelledby="lpt-picker-title" onCancel={e=>{if(busy)e.preventDefault();else setPicking(false);}}><header><h3 id="lpt-picker-title">{tr('Code-Aktion verknüpfen')}</h3><button disabled={busy} aria-label={tr('Schließen')} onClick={()=>setPicking(false)}><X size={18}/></button></header><nav aria-label={tr('Code-Aktionsart')}>{[['tool','Werkzeuge'],['automation','Automationen']].map(([key,label])=><button key={key} aria-pressed={kind===key} onClick={()=>setKind(key)}>{tr(label)}</button>)}</nav>{choices.filter(a=>a.kind===kind).map(a=><button className="lpt-choice" key={a.id} disabled={busy} onClick={()=>void action(()=>link(a))}>{a.kind==='tool'?<Wrench size={19}/>:<Workflow size={19}/>}<span><strong>{a.title}</strong><small>{a.description}</small></span></button>)}{!choices.some(a=>a.kind===kind)&&<p className="muted">{tr('Keine passenden Code-Aktionen vorhanden.')}</p>}{next!==null&&<button disabled={busy} onClick={()=>void action(()=>loadChoices(next))}>{tr('Weitere Aktionen')}</button>}<p className="lpt-caption">{tr('Verknüpfen startet nichts. Bestehende Freigaben gelten weiterhin.')}</p>{error&&<p className="error" role="alert">{tr(error)}</p>}</dialog>
     <dialog ref={dialog} className="lpt-dialog" aria-labelledby="lpt-review-title" onCancel={e=>{if(busy)e.preventDefault();else setReview(null);}}>{review&&<><header><h3 id="lpt-review-title">{tr(review.mode==='start'?'Code-Aktion starten':'Schritt erlauben')}</h3><button disabled={busy} aria-label={tr('Schließen')} onClick={()=>setReview(null)}><X size={18}/></button></header><h4>{review.preview.title}</h4><p>{tr('Die ausgewählten Quellen und Aktionen gelten für diesen Durchlauf. Der Aufgabenstatus bleibt unverändert.')}</p><ol>{review.preview.labels.map((label,i)=><li key={i}>{stepLabel(label)}</li>)}</ol><details><summary>{tr('Aufgabeneingabe')}</summary><p className="lpt-pre">{review.preview.input}</p></details>{error&&<p className="error" role="alert">{tr(error)}</p>}<footer><button disabled={busy} onClick={()=>setReview(null)}>{tr('Abbrechen')}</button><button className="primary" disabled={busy} onClick={()=>void action(start)}><Play size={16}/>{tr(review.mode==='start'?'Ausführen':'Schritt erlauben')}</button></footer></>}</dialog>
   </section>;

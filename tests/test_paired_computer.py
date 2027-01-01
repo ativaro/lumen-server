@@ -829,7 +829,7 @@ def test_a_wake_waits_only_for_a_computer_of_hers_and_a_command_of_this_conversa
     no(turn, 422, "computer.back braucht computer", on="computer.back")
     no(turn, 422, "computer.back braucht computer", on="computer.back", computer=desk["id"], command_id=call.hex)
     no(turn, 422, "command.done braucht command_id", on="command.done", computer=desk["id"])
-    no(turn, 422, "gehören zu", at="2027-01-01T09:00:00+00:00", computer=desk["id"])
+    no(turn, 422, "gehören zu", at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), computer=desk["id"])
     no(turn, 404, "lumen_devices_list", on="computer.back", computer=str(uuid4()))
     # Never run, run on another computer or on none, and asked for in another conversation.
     for task, fields in ((turn, {"computer": desk["id"], "command_id": "f" * 32}),

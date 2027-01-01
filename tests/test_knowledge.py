@@ -21,8 +21,8 @@ def test_collections_paths_permissions_and_sync():
     assert owner.post(route, json={"collection": "Workshop"}).status_code == 200
     with connection() as db:
         db.execute("UPDATE note_collections SET data_owner=%s WHERE data_owner=%s AND name='Workshop'", (shared,user['data_owner']))
-    assert owner.get(route).json() == [{"name":"Workshop","count":0,"can_write":True}]
-    assert reader.get(route).json() == [{"name":"Workshop","count":0,"can_write":False}]
+    assert owner.get(route).json() == [{"name":"Workshop","count":0,"app_tasks":0,"can_write":True}]
+    assert reader.get(route).json() == [{"name":"Workshop","count":0,"app_tasks":0,"can_write":False}]
     assert reader.post(route,json={'collection':'Reader private'}).status_code == 200
     assert all(item['name']!='Reader private' for item in owner.get(route).json())
     note = owner.post(
@@ -56,7 +56,7 @@ def test_collections_paths_permissions_and_sync():
         },
     ).json()["note"]
     assert synced["ai_allowed"] and synced["collection"] == "Team/Workshop"
-    assert {"name":"Team/Workshop","count":1,"can_write":True} in owner.get(route).json()
+    assert {"name":"Team/Workshop","count":1,"app_tasks":0,"can_write":True} in owner.get(route).json()
     new_note = native.post(
         "/bridge/notes/" + str(uuid4()),
         json={"revision": 0, "title": "Local", "body": "Private", "ai_allowed": True},

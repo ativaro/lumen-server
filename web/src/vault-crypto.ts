@@ -151,6 +151,10 @@ export class VaultSession {
     if (!e) throw Error("Eintrag nicht gefunden.");
     return e;
   }
+  /** Entries deleted for good: the file keeps a record of each. */
+  deleted() {
+    return this.active().deletedObjects.flatMap(d => d.uuid ? [d.uuid.id] : []);
+  }
   catalogue() {
     return this.list().filter(e => !e.trash && !e.conflict && text(this.entry(e.id), "LumenHidden") !== "1").map(e => {
       const entry=this.entry(e.id);
@@ -276,6 +280,16 @@ export class VaultSession {
       e.fields.set("LumenApiEnabled", ProtectedValue.fromString("0"));
     e.times.update();
   }
+  /** Deletes entries of the bin for good. KDBX keeps a deletion record per entry, so a merge with an older copy
+   * brings nothing back; history goes with the entry, attachments nothing else holds leave the file too. */
+  purge(ids: string[]) {
+    const db = this.active(),
+      bin = new Set(this.list().filter((e) => e.trash).map((e) => e.id));
+    if (!ids.length || ids.some((id) => !bin.has(id)))
+      throw Error("Papierkorb geändert oder leer. Bitte erneut prüfen.");
+    for (const id of ids) db.move(this.entry(id), null);
+    db.cleanup({ binaries: true });
+  }
   async merge(data: ArrayBuffer) {
     const db = this.active(),
       remoteSession = new VaultSession();
@@ -284,12 +298,23 @@ export class VaultSession {
     if (db.getDefaultGroup().uuid.id !== remote.getDefaultGroup().uuid.id)
       throw Error("Dieser Stand gehört zu einem anderen Tresor.");
     const r = new Map(all(remote).map((e) => [e.uuid.id, e]));
+    const trashed = new Set(this.list().filter((e) => e.trash).map((e) => e.id)),
+      away = new Set(remoteSession.list().filter((e) => e.trash).map((e) => e.id)),
+      gone = new Set(remote.deletedObjects.map((d) => d.uuid?.id));
+    // A deletion not yet published loses against an entry that was changed or restored in the meantime.
+    db.deletedObjects = db.deletedObjects.filter((d) => {
+      const id = d.uuid?.id ?? "",
+        other = r.get(id);
+      return !other || !this.base.has(id) || (value(other) === this.base.get(id) && away.has(id));
+    });
     let conflicts = 0;
     for (const e of all(db)) {
       const other = r.get(e.uuid.id),
         baseline = this.base.get(e.uuid.id),
         local = value(e);
       if (
+        // Deleted for good elsewhere: what was changed here while it lay in the bin does not bring it back.
+        !(gone.has(e.uuid.id) && trashed.has(e.uuid.id)) &&
         baseline !== local &&
         (other
           ? value(other) !== baseline && value(other) !== local

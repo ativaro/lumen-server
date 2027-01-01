@@ -1,7 +1,8 @@
 //! Retire plaintext only after an authorized source and the actor's opaque envelope were locked.
 use super::RequestTransaction;
 use crate::{access::Error, api::ApiError, file_upload::Owner};
-use sqlx::Row;
+use serde_json::Value;
+use sqlx::{Row, types::Json as SqlJson};
 use uuid::Uuid;
 
 impl RequestTransaction {
@@ -60,7 +61,7 @@ impl RequestTransaction {
     pub(crate) async fn trash_blocker(
         &mut self,
         ids: &[Uuid],
-    ) -> Result<Option<(Uuid, &'static str)>, ApiError> {
+    ) -> Result<Option<(Uuid, &'static str, &'static str)>, ApiError> {
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let blocked: Option<(Uuid,i32)> = sqlx::query_as(
             "SELECT file_id,1 FROM reader_marks WHERE file_id=ANY($1)
@@ -82,16 +83,81 @@ impl RequestTransaction {
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
             .await?;
-        Ok(blocked.map(|(id, reason)| {
-            (
+        // The refusal of the whole action, and the line of a project's trash that stays behind.
+        Ok(blocked.map(|(id, reason)| match reason {
+            1 => (
                 id,
-                match reason {
-                    1 => "„{0}“ hat noch Lesemarkierungen, deshalb wurde nichts gelöscht.",
-                    2 => "Für „{0}“ läuft noch ein Auftrag, deshalb wurde nichts gelöscht.",
-                    _ => "„{0}“ wird noch verwendet, deshalb wurde nichts gelöscht.",
-                },
-            )
+                "„{0}“ hat noch Lesemarkierungen, deshalb wurde nichts gelöscht.",
+                "Projekt „{1}“: „{0}“ hat noch Lesemarkierungen. Sein Papierkorb bleibt.",
+            ),
+            2 => (
+                id,
+                "Für „{0}“ läuft noch ein Auftrag, deshalb wurde nichts gelöscht.",
+                "Projekt „{1}“: Für „{0}“ läuft noch ein Auftrag. Sein Papierkorb bleibt.",
+            ),
+            _ => (
+                id,
+                "„{0}“ wird noch verwendet, deshalb wurde nichts gelöscht.",
+                "Projekt „{1}“: „{0}“ wird noch verwendet. Sein Papierkorb bleibt.",
+            ),
         }))
+    }
+
+    /// The shares of entries already locked by this actor, to count, sign and drop: her own. In a project's trash
+    /// also the direct ones another member made, which row policies hide from her.
+    pub(crate) async fn trash_shares(
+        &mut self,
+        project: bool,
+        families: &[Uuid],
+        folders: &[Uuid],
+        parents: &[Uuid],
+    ) -> Result<Vec<(bool, SqlJson<Value>)>, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let rows = sqlx::query_as(
+            "WITH RECURSIVE ancestors(id) AS (
+               SELECT unnest($3::uuid[]) UNION SELECT parent_id FROM file_folders f JOIN ancestors a ON a.id=f.id
+               WHERE f.parent_id IS NOT NULL
+             )
+             SELECT (resource_kind='file' OR resource_id=ANY($2)),to_jsonb(s)
+             FROM drive_shares s WHERE
+             ((resource_kind='file' AND resource_id=ANY($1)) OR
+              (resource_kind='folder' AND resource_id IN (SELECT id FROM ancestors)))
+             AND (owner_id=lumen_uid() OR $4 AND (resource_kind='file' OR resource_id=ANY($2)))
+             ORDER BY s.id FOR UPDATE",
+        )
+        .bind(families)
+        .bind(folders)
+        .bind(parents)
+        .bind(project)
+        .fetch_all(self.connection())
+        .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(rows)
+    }
+
+    /// Exactly the shares `trash_shares` counted as direct.
+    pub(crate) async fn drop_trash_shares(
+        &mut self,
+        project: bool,
+        families: &[Uuid],
+        folders: &[Uuid],
+    ) -> Result<(), ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query(
+            "DELETE FROM drive_shares WHERE (owner_id=lumen_uid() OR $3) AND
+             ((resource_kind='file' AND resource_id=ANY($1)) OR (resource_kind='folder' AND resource_id=ANY($2)))",
+        )
+        .bind(families)
+        .bind(folders)
+        .bind(project)
+        .execute(self.connection())
+        .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
     }
 
     /// Only the caller's locked sources can supply a derivative. Include surviving copies
@@ -155,7 +221,8 @@ impl RequestTransaction {
                 "DELETE FROM file_favorites WHERE family=ANY($1) AND ($2 OR user_id=lumen_uid())",
             )
             .bind(chunk)
-            .bind(sealing)
+            // Nobody's mark stays on a project file that is gone.
+            .bind(sealing || owner.1.is_some())
             .execute(self.connection())
             .await?;
         }

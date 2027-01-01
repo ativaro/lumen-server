@@ -46,6 +46,20 @@ project links, project tasks, conversations and filed attachments made from the 
 are read from their receipts; a target deleted later therefore stays
 as a link. Devices without the Code right see the links without the rule line.
 
+## Emptying the trash at the mail provider
+
+In the **Trash** folder of a mailbox, **Empty trash** and **Delete for good** delete at the mail provider. There is no
+way back, and other mail programs lose the mails too. Only your own click does this: no run, rule, mail check or tool.
+Lumen asks first, naming the number and the newest subjects, and deletes exactly those; what arrives later stays.
+
+- It needs a server that marks its trash folder as such and can delete single mails (`UIDPLUS`). The folder assigned
+  under **Accounts → Trash** has to be that one. Otherwise Lumen says so and changes nothing.
+- Gmail over a service connection does not allow it: empty the trash in Gmail.
+- If the connection breaks off, Lumen says what is gone, or that it does not know. It never deletes a second time by
+  itself.
+- Lumen's own copies of these mails go too. Tasks, notes and files made from a mail stay, and so do conversations about
+  it. Offline copies on your other devices expire after seven days.
+
 ## Opening without waiting (24.11.2026)
 
 Every fetch from the mail server costs connection, sign-in and folder selection, around

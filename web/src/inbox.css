@@ -96,6 +96,8 @@
 .li-attachments{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}.li-attachments a{display:flex;align-items:center;gap:8px;margin:8px 0;overflow-wrap:anywhere}.li-attachments small{margin-left:auto;color:var(--muted)}
 .li-draft-row{display:flex;width:100%;align-items:center;text-align:left;gap:16px!important;border:0!important;border-radius:0!important;background:transparent!important;border-bottom:1px solid var(--line)!important;padding:20px 0!important}
 .li-draft-row>span:first-of-type{flex:1;display:grid;gap:6px}.li-draft-row small,.li-draft-row>span:last-child{font-size:12px;color:var(--muted)}.li-draft-row strong{font-weight:500}.li-calendar-options .li-draft-row{display:grid;justify-content:start;gap:6px!important}
+.li-draft-entry{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}.li-draft-entry>.li-draft-row{flex:1;min-width:0;border-bottom:0!important}
+.li-rule-row{display:flex;align-items:center;gap:8px}.li-rule-row>.li-draft-row{flex:1;min-width:0}
 .li-eyebrow{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
 @media(max-width:600px){.inbox-app .li-mail-columns{display:block;margin:0 -16px -24px}.li-mailboxes button{font-size:11px;padding:6px!important}.li-mailboxes button svg{width:14px}.li-draft-row{flex-wrap:wrap}.li-draft-row>span:last-child{flex-basis:100%;padding-left:34px}.li-mail-meta{grid-template-columns:56px minmax(0,1fr)}}
 .inbox-app .li-mail-search form{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
@@ -353,6 +355,7 @@
 .li-selection>div button{font-size:12px;padding:6px 8px;min-height:32px}
 .li-save-search{padding:8px;margin-bottom:8px}
 .li-readonly{margin:0 8px 10px;font-size:12px}
+.li-empty-trash{margin:0 8px 10px}
 .li-pick{position:relative;display:grid;place-items:center;width:34px;height:34px;margin:0;cursor:pointer}
 .inbox-app .li-pick input{position:absolute;width:17px;height:17px;padding:0;opacity:0}
 .li-message-row:hover .li-pick input,.li-pick input:focus-visible,.li-pick input:checked,.inbox-list:has(.li-pick input:checked) .li-pick input{opacity:1}

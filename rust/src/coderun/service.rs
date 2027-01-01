@@ -320,15 +320,30 @@ async fn handle(
             return Ok(reply(200, &value));
         }
         "reconcile" if parts.len() == 1 && method == Method::POST => {
-            let stop = payload(body, None).await?["stop"]
-                .as_array()
-                .ok_or_else(|| Failure::value("Missing request field"))?
-                .iter()
-                .map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned())))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| Failure::value("Invalid project list"))?;
-            blocking(move || projects.reconcile(&stop)).await?;
-            return Ok(reply(200, &json!({"ready":true})));
+            let request = payload(body, None).await?;
+            let pairs = |value: &Value| {
+                value
+                    .as_array()
+                    .ok_or_else(|| Failure::value("Missing request field"))?
+                    .iter()
+                    .map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned())))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| Failure::value("Invalid project list"))
+            };
+            let stop = pairs(&request["stop"])?;
+            // Projects deleted for good; the answer says so, so an older runtime is asked again.
+            let remove = request.get("remove").map(pairs).transpose()?;
+            let removed = remove.is_some();
+            blocking(move || {
+                projects.reconcile(&stop)?;
+                projects.forget(&remove.unwrap_or_default())
+            })
+            .await?;
+            let mut answer = json!({"ready":true});
+            if removed {
+                answer["removed"] = json!(true);
+            }
+            return Ok(reply(200, &answer));
         }
         "health" if parts.len() == 1 => {
             blocking(move || {

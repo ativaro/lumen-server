@@ -1593,7 +1593,7 @@ pub(crate) async fn guided(
         .bind(systems)
         .fetch_all(tx.connection())
         .await?;
-    let notes = guides::load_notes(tx, None, true).await?;
+    let notes = guides::load_notes(tx, None, true, false).await?;
     let note = note.to_string();
     Ok(names
         .into_iter()

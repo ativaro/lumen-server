@@ -32,7 +32,7 @@ window.fetch=async(input:any,init:any={})=>{
   if(path==='/api/vault/shared')return json([]);
   throw Error('unexpected fetch '+path);
 };
-const fakeWorker={call:async(operation:string,...args:unknown[])=>{if(operation==='catalogue')return[];if(operation==='httpCredentials'){counters.secretReads++;return lastCredentials={auth:'login',username:'test-user',password:'synthetic'};}if(operation==='mcpCredentials'){counters.secretReads++;workerArgs=args;return lastCredentials={origin:row.origin,url:row.origin+'/mcp',token_secret:'synthetic'};}throw Error(operation);}};
+const fakeWorker={call:async(operation:string,...args:unknown[])=>{if(operation==='catalogue'||operation==='deleted')return[];if(operation==='httpCredentials'){counters.secretReads++;return lastCredentials={auth:'login',username:'test-user',password:'synthetic'};}if(operation==='mcpCredentials'){counters.secretReads++;workerArgs=args;return lastCredentials={origin:row.origin,url:row.origin+'/mcp',token_secret:'synthetic'};}throw Error(operation);}};
 const root=createRoot(document.getElementById('root')!);
 if(mode==='native')row.can_approve_target=false;
 if(params.get('ready')==='1')row.target_approval_required=false;

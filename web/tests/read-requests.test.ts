@@ -83,3 +83,7 @@ for (const kind of ['file.trashed', 'document.deleted', 'task.completed', 'drive
 liveChanged(false); await keep(); assert.ok(lastRead('/bookmarks'));
 liveChanged(true); assert.equal(lastRead('/bookmarks'), undefined, 'what happened while away is unknown');
 console.log('Kept lists: only the named ones, gone with refusals, sessions, events and overtaken reads');
+
+// Notes asks with `?tasks=app`: its lists are kept all the same.
+await readRequest('/note-collections?tasks=app', async () => [1]);
+assert.deepEqual(lastRead('/note-collections?tasks=app'), [1]);

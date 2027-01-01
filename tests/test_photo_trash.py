@@ -308,11 +308,13 @@ def test_private_scope_devices_guests_and_stale_confirmation(isolated_database, 
     guest = invite(anna, group(anna, ben))
     for headers in [
         dict(device.headers),
-        auth(mobile),
         {'Cookie': auth(owner)['Cookie']},
         {'Origin': 'http://testserver', 'Authorization': 'Bearer ' + guest['key']},
     ]:
         assert rust_server.post(TRASH, headers=headers, json=target).status_code in (401, 403)
+    # The person's phone is the person: it sees the same list.
+    seen = rust_server.post(TRASH, headers=auth(mobile), json=target)
+    assert seen.status_code == 200 and [f['id'] for f in seen.json()['files']] == [own['id']], seen.text
     discard(owner, upload(owner, private_owner(user), 'New.png'))
     assert owner.post(TRASH, json=dict(target, confirmation=review['confirmation'])).status_code == 409
     purge(owner, **target)

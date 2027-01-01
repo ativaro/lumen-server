@@ -124,6 +124,7 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
     # The sites that take the key: the task route (its input and its admission), the check of the task's model, and the
     # shared receiver of task decisions (a device session says yes only with her own key: `person_key`).
+    # Deleting for good asks for it too (`purge/mod.rs person`): without her key a desktop session is refused.
     # On desktop the profile shows the role only with the person's key and grants nothing on that basis.
     # The desktop's line (`mcp_desktop`) looks the key up itself (`desktop_line`): only over her key does a desktop offer
     # the model of its computer and answer the requests for it; it creates no task and decides nothing.
@@ -133,7 +134,7 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     assert code(r"\bdesktop_line\(") == {"access.rs": 1, "mcp_desktop.rs": 1}, "a route that takes the desktop key"
     assert code(r"task_approvals::receiver\(") == {"proposal_api.rs": 3, "proposal_decision.rs": 1,
                                                    "service_decision.rs": 1, "tool_approval.rs": 1}
-    assert code(r"\bperson_key\(") == {"access.rs": 1, "api.rs": 1, "auth_pairing.rs": 1, "task_approvals.rs": 1}
+    assert code(r"\bperson_key\(") == {"access.rs": 1, "api.rs": 1, "auth_pairing.rs": 1, "mod.rs": 1, "task_approvals.rs": 1}
     # ...and the routes that confirm, release or send for her through a device or an app session of her desktop ask
     # for it first (`task_approvals::needs_key`): the two decisions of the bridge, the proposals of the Code app, the
     # release of a mail draft, the approval of a calendar change, the yes in a chat window to a chat message Lumen

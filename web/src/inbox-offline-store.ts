@@ -78,6 +78,12 @@ export async function saveOfflineMail(user:string|undefined,message:InboxMessage
 export const saveOfflineDraft=(user:string|undefined,value:OfflineDraft)=>queuedWrite(user,'draft:'+value.payload.id,value);
 export const saveOfflineCalendar=(user:string,value:OfflineCalendar)=>queuedWrite(user,'calendar:'+value.start+':'+value.end+':'+value.calendars.map(c=>c.id).sort().join(','),value);
 export const saveOfflineCalendarDraft=(user:string,value:OfflineCalendarDraft)=>queuedWrite(user,'calendar-draft:'+value.id,value);
+/** Mails deleted for good at the provider: their copies go, also while the area is locked. */
+export async function forgetOfflineMails(user:string|undefined,ids:string[]){
+ if(!user||!ids.length)return;
+ const owner=await offlineOwner(user,location.origin);await writes.catch(()=>{});
+ const db=await database();try{const tx=db.transaction('records','readwrite'),done=finished(tx);ids.forEach(id=>tx.objectStore('records').delete([owner,'mail:'+id]));await done;}finally{db.close();}event();
+}
 export async function forgetInboxOffline(user:string){
  const owner=await offlineOwner(user,location.origin);lockInboxOffline();await writes.catch(()=>{});
  const db=await database();try{const tx=db.transaction(['meta','records'],'readwrite'),done=finished(tx);tx.objectStore('meta').delete(owner);const store=tx.objectStore('records');const keys=await result(store.index('owner').getAllKeys(owner));keys.forEach(key=>store.delete(key));await done;}finally{db.close();}event();

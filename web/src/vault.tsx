@@ -31,6 +31,7 @@ import type { EntrySummary } from "./vault-crypto";
 import { deviceUnlock, deviceCredential, hasDeviceUnlock } from "./vault-device-unlock";
 import { enroll, unlockPasskey, wrapperKey } from "./vault-passkey";
 import { VaultEntry } from "./vault-entry";
+import { PurgeDialog } from "./purge";
 import { VaultSharing, type SharedVault } from "./vault-sharing";
 import "./vault.css";
 import { VaultStorageSetup, type VaultStorageState } from "./storage";
@@ -210,7 +211,8 @@ export function VaultBrowser({
     [sharing, setSharing] = useState(false);
   const [unsaved, setUnsaved] = useState(false),
     [retry, setRetry] = useState(false),
-    [viewKey, setViewKey] = useState(0);
+    [viewKey, setViewKey] = useState(0),
+    [purging, setPurging] = useState<{ key: string; name: string }[] | null>(null);
   useEffect(() => {
     onDirty(unsaved || retry);
   }, [unsaved, retry]);
@@ -240,6 +242,8 @@ export function VaultBrowser({
     setOpen(false);
     setEntries([]);
     setSelected(null);
+    // The dialog shows names: it goes with the lock.
+    setPurging(null);
     setQuery("");
     setUnsaved(false);
     setRetry(false);
@@ -583,6 +587,9 @@ export function VaultBrowser({
       rotation.close();
     }
   }
+  const askPurge = (rows: EntrySummary[]) =>
+    setPurging(rows.map((e) => ({ key: e.id, name: e.title || tr("Ohne Titel") })));
+  const binned = entries.filter((e) => e.trash);
   const chatLink = scope === "personal" ? entries.find(entry => entry.id === selected)?.chatLink : undefined;
   const shown = entries.filter(
     (e) =>
@@ -903,6 +910,16 @@ export function VaultBrowser({
                 <Plus size={18} />
                 {tr("Neuer Eintrag")}
               </button>
+              {filter === "trash" && writable && binned.length > 0 && (
+                <button
+                  className="vault-add"
+                  disabled={busy || retry || unsaved}
+                  onClick={() => askPurge(binned)}
+                >
+                  <Trash2 size={18} />
+                  {tr("Papierkorb leeren")}
+                </button>
+              )}
               <div className="vault-entries">
                 {shown.map((e) => (
                   <button
@@ -981,6 +998,11 @@ export function VaultBrowser({
                       await current().call("flag", id, key, value);
                       await publish();
                     })
+                  }
+                  purge={
+                    binned.some((e) => e.id === selected)
+                      ? () => askPurge(binned.filter((e) => e.id === selected))
+                      : undefined
                   }
                 />
               ) : (
@@ -1074,6 +1096,25 @@ export function VaultBrowser({
           </footer>
         </>
       ) : null}
+      {purging && (
+        <PurgeDialog
+          rows={purging}
+          busy={busy}
+          about={<p>{tr("Frühere Tresorfassungen enthalten den Eintrag noch.")}</p>}
+          cancel={() => setPurging(null)}
+          confirm={() =>
+            void run(async () => {
+              setPurging(null);
+              await current().call("purge", purging.map((row) => row.key));
+              setSelected(null);
+              setUnsaved(false);
+              // Should saving fail, "Speichern erneut prüfen" sends this state again.
+              await update(current());
+              await publish();
+            })
+          }
+        />
+      )}
     </section>
   );
 }

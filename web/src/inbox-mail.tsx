@@ -17,6 +17,7 @@ import type { InboxMessageCache } from "./inbox-cache";
 import {inboxShortcut,adjacentMessage} from "./inbox-shortcuts";
 import { InboxSync,folderState,type InboxSyncState } from "./inbox-sync";
 import {saveOfflineMail} from "./inbox-offline-store";
+import { useMailPurge } from "./inbox-mail-trash";
 import { InboxThread } from "./inbox-thread";
 import { InboxChat } from "./inbox-chat";
 import { later } from "./ui";
@@ -257,6 +258,15 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   function applySaved(index:number){const saved=preferences?.saved_searches?.[index];if(!saved)return;const values=Object.fromEntries(Object.entries(saved.filters).filter(([key,value])=>value!==null&&key!=='cursor'&&key!=='query'&&value!==''));setFilters({sender:'',recipient:'',after_date:'',before_date:'',status:'any',flagged:false,...values,scope:values.folder?'folder':'all'} as typeof filters);setQuery(String(saved.filters.query||''));setSearch(String(saved.filters.query||''));setFilterKey(JSON.stringify(values));setActiveLabel('');}
   async function saveSearch(){if(!account||!searchName.trim())return;const prefs=await api<InboxPreferencesValue>('/inbox/preferences');const saved=await api<InboxPreferencesValue>('/inbox/preferences',{...prefs,saved_searches:[...(prefs.saved_searches||[]),{name:searchName.trim(),account_id:account.id,filters:{...(filterKey?JSON.parse(filterKey):{}),query:search}}]},'PUT');setPreferences(saved);setSearchName('');setSavingSearch(false);setNotice(tr('Suche gespeichert.'));}
   const selectedItems = rows.filter(m => marked.has(m.reference_id));
+  // The provider's trash folder can be emptied for good; Gmail does not give Lumen that.
+  const bin = box==="trash" && !search && !filterKey && !activeLabel && !!account?.preferences.trash_folder && String(chosenFolder)===account.preferences.trash_folder;
+  const purge = useMailPurge(account, userId, (gone, refused) => {
+    const removed = new Set(gone);
+    gone.forEach(id => mailCache.remove(id));
+    setRows(old => old.filter(m => !removed.has(m.reference_id))); setSelected(old => old && removed.has(old.reference_id) ? null : old); setMarked(new Set());
+    void load().then(()=>{ if(refused) setError(refused); }).catch(failed);
+  });
+  const forGood = (ids?:string[]) => void act(() => purge.ask(ids));
   const stand=tr("Gespeicherter Stand")+(storedAt?" ("+mailDate(storedAt)+")":"")+".";
   function spamButton(items: InboxMessage[]) {
     const spam = account?.preferences.spam_folder;
@@ -306,9 +316,13 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
           <div><button disabled={busy||locked} onClick={() => void act(() => change("read"))}><MailOpen size={16}/>{tr("Gelesen")}</button><button disabled={busy||locked} onClick={() => void act(() => change("unread"))}><Mail size={16}/>{tr("Ungelesen")}</button><button disabled={busy||locked} onClick={() => setChooser(!chooser)}><FolderInput size={16}/>{tr("Verschieben")}</button>
           <button disabled={busy || !account?.preferences.archive_folder} onClick={() => void act(() => change("move", selectedItems, account?.preferences.archive_folder || undefined))}><Archive size={16}/>{tr("Archiv")}</button>
           {spamButton(selectedItems)}
-          <button disabled={busy || !account?.preferences.trash_folder} onClick={() => void act(() => change("move", selectedItems, account?.preferences.trash_folder || undefined))}><Trash2 size={16}/>{tr("Papierkorb")}</button></div>
+          {bin&&!remote ? <button disabled={busy||locked||!canCreate||purge.running||marked.size>200} onClick={() => forGood([...marked])}><Trash2 size={16}/>{tr("Endgültig löschen")}</button>
+          : <button disabled={busy || !account?.preferences.trash_folder} onClick={() => void act(() => change("move", selectedItems, account?.preferences.trash_folder || undefined))}><Trash2 size={16}/>{tr("Papierkorb")}</button>}</div>
         </div>}
         {chooser && !!marked.size && <div className="li-notice"><label>{tr("Zielordner")}<select value={target} onChange={e => setTarget(e.target.value)}><option value="">{tr("Ordner wählen")}</option>{folders.filter(f => !f.fixed).map(f => <option value={f.id} key={f.id}>{f.system?tr(f.name):f.name}</option>)}</select></label><button disabled={busy || !target || !marked.size} onClick={() => void act(() => change("move", selectedItems, target))}>{tr("Auswahl verschieben")}</button></div>}
+        {bin&&(remote ? <p className="muted li-readonly">{tr("Gmail erlaubt Lumen kein endgültiges Löschen. Leere den Papierkorb in Gmail.")}</p>
+          : <div className="li-empty-trash"><button disabled={busy||locked||!canCreate||purge.running} onClick={() => forGood()}><Trash2 size={16}/>{tr("Papierkorb leeren")}</button></div>)}
+        {purge.status&&<p role="status" className="li-notice">{purge.status}</p>}{purge.dialog}
         {remote&&<p className="muted li-readonly">{tr("Die Ordner sind deine Gmail-Labels. Neue anlegen und löschen kannst du in Gmail.")}{box==="spam"&&" "+tr("Den Spam-Ordner gibt Google dabei nicht heraus.")}</p>}
         {remote&&hidden>0&&<p className="muted li-readonly" role="status">{tr("Mindestens")} {hidden} {tr("ausgeblendet. Google gibt sie nicht heraus; in Gmail siehst du sie.")}</p>}
         {(busy||mailbox==="pending") && (!rows.length ? <Loading label={tr("Postfach wird aktualisiert …")}/> : <p role="status">{mailbox==="pending"&&stand+" "}{tr("Postfach wird aktualisiert …")}</p>)}
@@ -331,7 +345,8 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
             <details {...menu}><summary className="primary" aria-label={tr("Allen antworten oder weiterleiten")} title={tr("Allen antworten oder weiterleiten")}><ChevronDown size={15}/></summary><div className="li-message-menu" onClick={chosen}>{([["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(()=>reply(mode))}><Icon size={16}/>{tr(label)}</button>)}</div></details></span>
           <button className="li-discuss" aria-pressed={chatOpen} disabled={reading} onClick={toggleChat}><LumenHalo/>{tr("Mit Lumen besprechen")}</button>
           <span className="li-actions-end"><button className="li-icon" disabled={busy||reading||locked||!canCreate} aria-label={tr("Archivieren")} title={tr("Archivieren")} onClick={()=>moveSelected("archive")}><Archive size={18}/></button>
-          <button className="li-icon" disabled={busy||reading||locked||!canCreate} aria-label={tr("In den Papierkorb")} title={tr("In den Papierkorb")} onClick={()=>moveSelected("trash")}><Trash2 size={18}/></button>
+          {bin&&!remote&&selected.folder===chosenFolder ? <button className="li-icon" disabled={busy||reading||locked||!canCreate||purge.running} aria-label={tr("Endgültig löschen")} title={tr("Endgültig löschen")} onClick={()=>forGood([selected.reference_id])}><Trash2 size={18}/></button>
+          : <button className="li-icon" disabled={busy||reading||locked||!canCreate} aria-label={tr("In den Papierkorb")} title={tr("In den Papierkorb")} onClick={()=>moveSelected("trash")}><Trash2 size={18}/></button>}
           <button className="li-icon" disabled={busy || reading} aria-label={tr("Später / Nachfassen")} title={tr("Später / Nachfassen")} aria-pressed={organizing} onClick={startOrganizing}><Clock size={18}/></button>
           <details {...menu}>
             <summary aria-label={tr("Mehr")} title={tr("Mehr")}><MoreHorizontal size={18}/></summary>

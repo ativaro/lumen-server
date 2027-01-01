@@ -200,7 +200,7 @@ function PhotosLibrary({ own, admin, changed, discuss, canCreate, user, librarie
     return holds ? loaded + Math.max(0, total(fresh.months) - total(shown.months)) : loaded;
   };
   const writable = selected?.can_write === true;
-  const privateTrash = scope === "trash" && !isDesktopPresentation() && counts?.can_empty
+  const privateTrash = scope === "trash" && counts?.can_empty
     ? libraries.find(l => l.personal && l.enabled && l.available)?.id : null;
   const personal = (item:Photo) => item.trashed && item.in_project === false && item.can_write;
   const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";

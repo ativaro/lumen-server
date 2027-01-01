@@ -1,6 +1,6 @@
 // Share concurrent reads. A few lists a page shows are also kept, in memory only: a page the person returns to shows
 // its last state at once and reads again behind it. Nothing else is kept (photos, mail, vault, chat).
-const keeps = /^\/(me$|conversations$|tasks\/[^/?]+\/history$|documents\?|note-collections$|project-collections[/?]|code-library\?|bookmarks$|drive\/browse\?|files-storage$|photos\/settings$)/;
+const keeps = /^\/(me$|conversations$|tasks\/[^/?]+\/history$|documents\?|note-collections(\?|$)|project-collections[/?]|code-library\?|bookmarks$|drive\/browse\?|files-storage$|photos\/settings$)/;
 const last = new Map<string, unknown>();
 export const lastRead = <T>(key: string) => structuredClone(last.get(key)) as T | undefined;
 export const forgetReads = () => last.clear();

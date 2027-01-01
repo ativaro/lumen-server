@@ -31,6 +31,7 @@ export function VaultEntry({
   dirty,
   save,
   flag,
+  purge,
 }: {
   id: string;
   chatText?: string;
@@ -40,6 +41,8 @@ export function VaultEntry({
   dirty: (dirty: boolean) => void;
   save: (id: string | null, fields: Record<string, string>) => Promise<void>;
   flag: (id: string, key: string, value: boolean) => Promise<void>;
+  /** Only for an entry that lies in the bin. */
+  purge?: () => void;
 }) {
   const [fields, setFields] = useState<Record<string, string>>({
       Title: chatText === undefined ? "" : tr("Aus dem Chat"),
@@ -414,6 +417,11 @@ export function VaultEntry({
                   ? "Wiederherstellen"
                   : "In den Papierkorb",
               )}
+            </button>
+          )}
+          {purge && (
+            <button type="button" disabled={!writable} onClick={purge}>
+              <Trash2 size={18} /> {tr("Endgültig löschen")}
             </button>
           )}
         </div>

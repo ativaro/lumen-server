@@ -596,10 +596,11 @@ pub(crate) async fn lent_in(
         .collect();
     let found = theirs(tx, &wanted).await?;
     let mut out: HashMap<i64, Vec<Value>> = HashMap::new();
-    for ((seq, _, position, kind, ..), wanted) in rows.into_iter().zip(wanted) {
+    for ((seq, _, position, kind, thing, ..), wanted) in rows.into_iter().zip(wanted) {
         if let Some((title, locked, _)) = found.get(&wanted) {
+            // `things`: deleting it for good finds the title in what a run kept (`purge/receipts.rs`).
             out.entry(seq).or_default().push(
-                json!({"item": position + 1, "kind": told(&kind), "title": title, "locked": locked}),
+                json!({"item": position + 1, "kind": told(&kind), "title": title, "locked": locked, "things": [thing]}),
             );
         }
     }
@@ -768,6 +769,9 @@ pub(crate) async fn found(
                 continue;
             }
             let mut thing = json!({"item": position + 1, "kind": told(&kind), "title": title});
+            if asked.lumen.is_some() {
+                thing["things"] = json!([id]);
+            }
             if asked.lumen.is_none() {
                 if let Some(version) = version {
                     // The passage as Drive shows it, asked as the sender too.

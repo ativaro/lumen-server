@@ -418,11 +418,12 @@ def test_trash_preserves_scoped_content_and_parent_share(editing):
     cursor=device.get('/bridge/drive/inventory').json()['cursor']
     discard(owner,row)
     path='/api/drive/trash'
-    for item in (picture,app,protected):
+    for item in (picture,app):
         assert 'id' in item, item
         assert rust.post(path,headers=headers,json={'files':[str(item['id'])]}).status_code==409
     preview=rust.post(path,headers=headers,json={'all':True}).json()
-    assert [r['id'] for r in preview['files']]==[row['id']]
+    # The trash of a project one manages empties with one's own, and its entry names the project.
+    assert {r['id']:r.get('project') for r in preview['files']}=={row['id']:None,str(protected['id']):'Projekt „Shared source project“'}
     assert preview['folders']==[] and preview['shares']==1
     with connection() as db:
         db.execute("""INSERT INTO document_preparations(file_id,version,reader,state)
@@ -440,7 +441,7 @@ def test_trash_preserves_scoped_content_and_parent_share(editing):
         assert not db.execute('SELECT 1 FROM document_preparations WHERE file_id=%s',(row['id'],)).fetchone()
         assert not db.execute('SELECT 1 FROM file_favorites WHERE user_id=%s AND family=%s',(user['id'],row['family'])).fetchone()
         assert db.execute('SELECT 1 FROM file_favorites WHERE user_id=%s AND family=%s',(who['id'],row['family'])).fetchone()
-        assert db.execute('SELECT count(*) n FROM files WHERE trashed AND author_id=%s',(user['id'],)).fetchone()['n']==3
+        assert db.execute('SELECT count(*) n FROM files WHERE trashed AND author_id=%s',(user['id'],)).fetchone()['n']==2
 
 
 def test_trash_concurrent_mark_and_competing_confirmation(editing):
@@ -477,7 +478,8 @@ def test_trash_staged_replay_mobile_and_storage_collection(destination,request,m
     web, _, phone, device=paired_mobile()
     rights='/api/devices/'+device+'/data-access'
     web.put(rights,json={'areas':['drive'],'revision':web.get(rights).json()['revision']}).raise_for_status()
-    assert rust.post('/api/drive/trash',headers=auth(phone),json={'all':True}).status_code==403
+    # The phone is the person: with the right for Drive it is heard, here with an empty trash.
+    assert rust.post('/api/drive/trash',headers=auth(phone),json={'all':True}).status_code==409
     headers=auth(owner)
     start='/api/drive/uploads/'+str(uuid4())
     body={'name':'staged.txt','size':6,'mime':'text/plain','sha256':sha256(b'staged').hexdigest()}

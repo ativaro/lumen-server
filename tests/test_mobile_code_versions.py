@@ -53,13 +53,15 @@ def test_versions_require_current_capability_and_owner(case):
     assert client.get(path+'/versions/1').status_code == 403
 
 
-def test_version_snapshots_are_read_only_to_app_role_and_private_to_active_owner(case):
+def test_version_snapshots_are_never_changed_and_go_only_with_their_active_owner(case):
     _, owner, _, foreign, entry, _ = case
     with connection(foreign['id']) as db:
         assert db.execute('SELECT * FROM code_library_versions WHERE entry_id=%s',(entry['id'],)).fetchall() == []
+        assert db.execute('DELETE FROM code_library_versions WHERE entry_id=%s',(entry['id'],)).rowcount == 0
     with pytest.raises(InsufficientPrivilege), connection(owner['id']) as db:
-        db.execute('DELETE FROM code_library_versions WHERE entry_id=%s',(entry['id'],))
+        db.execute('UPDATE code_library_versions SET entry_id=entry_id WHERE entry_id=%s',(entry['id'],))
     with connection() as db:
         db.execute('UPDATE users SET active=false WHERE id=%s',(owner['id'],))
     with connection(owner['id']) as db:
+        assert db.execute('DELETE FROM code_library_versions WHERE entry_id=%s',(entry['id'],)).rowcount == 0
         assert db.execute('SELECT * FROM code_library_versions WHERE entry_id=%s',(entry['id'],)).fetchall() == []

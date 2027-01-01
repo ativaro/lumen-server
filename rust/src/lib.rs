@@ -331,6 +331,7 @@ pub mod task_context;
 
 mod process_group;
 
+pub mod purge;
 pub mod push_background;
 pub mod push_provider;
 mod taskexec; // taskexec: native lumen.execute body

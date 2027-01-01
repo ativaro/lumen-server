@@ -396,6 +396,8 @@ pub async fn revoke(
             sqlx::query("DELETE FROM inbox_contact_sources WHERE account_id=$1").bind(id).execute(tx.connection()).await?;
         }
         sqlx::query("UPDATE mail_accounts SET revoked=true,config_cipher='' WHERE id=$1").bind(id).execute(tx.connection()).await?;
+        // A deletion for good whose answer was lost: no listing will say any more, so what she chose to delete goes.
+        sqlx::query("UPDATE mail_purge_due SET gone=true WHERE account_id=$1").bind(id).execute(tx.connection()).await?;
         sqlx::query("DELETE FROM inbox_oauth_tokens WHERE account_id=$1").bind(id).execute(tx.connection()).await?;
         sqlx::query("UPDATE mail_drafts SET state='declined',approved_revision=NULL,scheduled_at=NULL,revision=revision+1,detail='Mailkonto entfernt. Diese Nachricht wird nicht versendet.' WHERE account_id=$1 AND state IN ('pending','queued','scheduled')").bind(id).execute(tx.connection()).await?;
         tx.commit().await?;Ok(Json(json!({"ok":true})))

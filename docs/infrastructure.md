@@ -511,12 +511,24 @@ the system; the page shows the outcome as soon as it is there.
   (time limit, broken connection, runtime or API restarted, HTTP answer without success – as
   with the broker, a write request without success counts as unclear). Nothing is repeated.
 
-**Change log in Notes.** After every execution the server (not the model) writes an
-entry into the section „Änderungsprotokoll“ (the change log) of the system’s note: time, who agreed,
-task, exact line, outcome and an excerpt of the output (at most 4,000 characters, as
-a code block, marked as unchecked data). Refused, expired and closed
-proposals stand in the log of the app (History → “Proposals and changes”), not in the
-note. A conversation that has read this note goes on after the entry, as after any other change of a note
+**Change log in Notes.** The server (not the model) writes into the section „Änderungsprotokoll“
+(the change log) of the system’s note, in the owner’s name (`infrastructure_changes::enter_log`):
+
+- after every execution: time, who agreed, task, exact line, outcome and an excerpt of the
+  output (at most 4,000 characters, as a code block, marked as unchecked data);
+- for an execution that never reported back: time, task and that its outcome is unknown;
+- for every finished check (a run that reported the system as assessed): date and the three
+  states, no output. A result that equals the last check entry of the same day is not written
+  again, so frequent checks leave one line a day and one per change;
+- for every report of an incident: a line with a link to the report, at each system concerned.
+
+Refused, expired and closed proposals stand in the log of the app (History → “Proposals and
+changes”), not in the note. An entry that cannot be written, above all because the note holds at
+most 200,000 characters, fails nothing else; the owner gets one notice per system until an entry
+is written again and the note has room for more. A check line that is not repeated writes nothing and
+changes nothing about the notice.
+A note that got a server entry is no longer the untouched first version, so people who
+may change a shared inventory no longer see it. A conversation that has read this note goes on after the entry, as after any other change of a note
 ([agent continuity](agent-continuity.md)); deleting the note or locking it for Lumen ends it.
 
 **Emergency stop.** One switch per account in the header (`POST /api/infrastructure/stop`; switched on in the
@@ -1105,6 +1117,15 @@ Everything lies in **one** Notes collection per owner, „Infrastruktur“ (“I
 
 Knowledge lies only in Notes; the tables of the app keep references and approvals.
 
+**What Notes lists.** Tasks belong to the app (tab “Tasks”): Notes does not list them, neither in
+the collection nor in the overall list nor in the collection’s count (`tasks=app` on
+`GET /api/documents` and `GET /api/note-collections`). Which note is a task is decided by the
+same reading the app uses (`infrastructure_guides::task_notes`), so a task of a removed system is
+listed again. A search finds tasks and opens them; note synchronisation, trash, export and Lumen’s
+note tools are unchanged. The note of a system shows its tasks as links into the app and a link to
+the system (`GET /api/documents/{id}/system`), only to the owner. Reports of incidents stay listed:
+the app links to them and does not show their text itself.
+
 **One thing, one word (requirement of the user of 24.11.2026):** What Lumen may run on a system
 is called „Aufgabe“ (“task”) everywhere a person reads – in the interface, in notifications, in the wording of the
 Lumen tasks, in Lumen’s answers (rule text) and in the title of the note. The browser test checks every
@@ -1273,7 +1294,7 @@ Limits when changing: the owner allows a line; what it brings about on the syste
 check. Lumen’s reasoning is unchecked. A command that ends the connection (restart) ends
 as “unclear”. The emergency stop stops nothing that has already been sent. If the API process is restarted
 during an execution, the outcome stays unclear (noted so after twelve minutes), and the
-entry in the change log is missing; the proposal itself shows this. Every
+entry in the change log follows when the server notes that. Every
 browser session of the account can allow; there is no second permission on another device.
 
 Limits over SSH: whether a command really only reads is said by the task, and the owner approves

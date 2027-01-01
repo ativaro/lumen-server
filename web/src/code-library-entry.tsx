@@ -37,7 +37,7 @@ export function CodeEntry({editTool,entry,projects,onSaved,onDirty,back,openTask
     <Guide kind={isRoutine(draft)?"routine":draft.kind}/>
     {!saved.archived&&<InChat closed kind="code" id={saved.id} title={saved.title}/>}
     {error&&<p className="error" role="alert">{error} <button disabled={busy} onClick={()=>void action(async()=>{if(canLeave())accepted(await api<Entry>("/code-library/"+saved.id));})}>{tr("Neu laden")}</button></p>}
-    <p role="status" className="muted">{busy?tr("Wird verarbeitet …"):notice||tr(dirty?"Ungespeicherte Änderungen.":draft.archived?"Archiviert":"Gespeichert.")}</p>
+    <p role="status" className="muted">{busy?tr("Wird verarbeitet …"):notice||tr(dirty?"Ungespeicherte Änderungen.":draft.archived?"Im Papierkorb":"Gespeichert.")}</p>
     <div className="lc-detail-layout"><section><form onSubmit={e=>{e.preventDefault();void action(async()=>{await save();setNotice(tr("Gespeichert."));});}}><fieldset disabled={busy}>
       <label>{tr("Name")}<input ref={title} required maxLength={160} value={draft.title} onChange={e=>change({title:e.target.value})}/></label>
       <label>{tr("Beschreibung")}<textarea rows={2} maxLength={2000} value={draft.description} placeholder={tr("Was erledigt dieser Eintrag?")} onChange={e=>change({description:e.target.value})}/></label>

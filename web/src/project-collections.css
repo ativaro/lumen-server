@@ -46,6 +46,7 @@
 .lpc-recent time { font-size:11px;color:var(--muted); }
 .lpc-recent svg { color:var(--accent);flex:none; }
 .lpc-back { display:flex;align-items:center;gap:8px;margin:28px 0 24px;padding:0;border:0;color:var(--accent);font-size:13px; }
+.lpc-detail>.secondary { margin-bottom:20px; }
 .lpc-detail>article { min-width:0; }
 .lpc-empty { padding:40px 0;color:var(--muted); }
 @media(max-width:1150px) { .lpc-page{padding:8px 0 26px} }

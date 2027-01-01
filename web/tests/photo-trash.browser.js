@@ -43,7 +43,7 @@ async (page, screenshot) => {
     return json([]);
   });
   const button = name=>page.getByRole("button",{name,exact:true});
-  const dialog=page.getByRole("dialog",{name:/Endgültig löschen|Papierkorb leeren/});
+  const dialog=page.getByRole("dialog",{name:/endgültig löschen/i});
   await page.setViewportSize({width:1440,height:960});
   await page.goto(origin+"/?app=photos");
   await page.locator(".photos-nav button").filter({hasText:"Papierkorb"}).click();

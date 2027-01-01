@@ -155,6 +155,14 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
         document = db.execute("SELECT title,body,collection FROM documents WHERE id=%s", (incident["note_id"],)).fetchone()
     assert document["title"].startswith("Abschlussbericht ") and document["title"].endswith("„Platte belegt“ an „mail-01“ über der Schwelle")
     assert "Vermutet: Logs." in document["body"] and document["collection"] == system["collection"]
+    # The log of the system concerned names the report with a link.
+    with connection() as db:
+        entry = db.execute("SELECT body FROM documents WHERE id=(SELECT note_id FROM infrastructure_systems WHERE id=%s)", (system["id"],)).fetchone()["body"]
+    assert f"· Störfall\n\n- [{document['title'].replace('[', ' ').replace(']', ' ')}](/?app=note&document={incident['note_id']})" in entry
+    # The log of the system concerned names the report with a link.
+    with connection() as db:
+        entry = db.execute("SELECT body FROM documents WHERE id=(SELECT note_id FROM infrastructure_systems WHERE id=%s)", (system["id"],)).fetchone()["body"]
+    assert f"· Störfall\n\n- [{document['title'].replace('[', ' ').replace(']', ' ')}](/?app=note&document={incident['note_id']})" in entry
     # Outside that run nobody lays down a report.
     stranger_run = in_run(monkeypatch, owner, system, lambda native: dict(no=refusal(call(native, "lumen_infrastructure_incident", dict(
         incident=str(incident["id"]), report=dict(text="Anders.")), 60))))

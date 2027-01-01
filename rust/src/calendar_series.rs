@@ -283,6 +283,10 @@ pub(crate) async fn apply(
             crate::inbox_messages::reference(tx, source, false).await?;
         }
     }
+    // A time deleted for good stays cancelled: nothing restores, resets or rewrites it.
+    if body.scope == "one" && spec["_exceptions"][&key]["purged"] == true {
+        return Err(CHANGED);
+    }
     let mut following = None;
     if body.scope == "one" {
         let exceptions = payload["_exceptions"].as_object_mut().ok_or_else(invalid)?;

@@ -22,11 +22,9 @@ def test_note_versions_restore_and_trash_preserve_content_and_consent(isolated_d
     response = owner.post('/api/notes/'+identity+'/restore',json={'revision':4}); response.raise_for_status()
     assert response.json()['revision']==5 and response.json()['body']==note['body']
     assert owner.get('/api/notes/trash').json()==[]
-    # Read access does not grant the database role a way to rewrite history.
-    import pytest, psycopg
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        with connection(user['id']) as db:
-            db.execute('DELETE FROM note_versions WHERE document_id=%s',(identity,))
+    # The database role cannot rewrite the history of a note that is not in the bin.
+    with connection(user['id']) as db:
+        assert db.execute('DELETE FROM note_versions WHERE document_id=%s',(identity,)).rowcount == 0
 
 
 def test_note_versions_follow_current_access_and_do_not_record_memory(isolated_database):

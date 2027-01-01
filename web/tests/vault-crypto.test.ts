@@ -131,3 +131,66 @@ assert.equal(first.field(id, "Password"), "synthetic-secret");
   assert(!JSON.stringify(v.catalogue()).includes("key=hidden"));
   console.log("MCP Bearer release: exact visible token, HTTPS origin/path, pair exclusion and redacted catalogue passed");
 }
+
+// Deleting for good: only what lies in the bin, and no older copy brings it back.
+{
+  const owner = new VaultSession();
+  await owner.create(password, "Purge");
+  const gone = owner.put(null, { Title: "Gone name", Password: "gone-secret" }),
+    kept = owner.put(null, { Title: "Kept", Password: "kept-secret" });
+  assert.throws(() => owner.purge([gone]));
+  owner.flag(gone, "LumenTrash", true);
+  assert.throws(() => owner.purge([gone, kept]));
+  assert.throws(() => owner.purge([]));
+  const before = await owner.save();
+  owner.accept();
+  const open = async (bytes: ArrayBuffer) => {
+    const session = new VaultSession();
+    await session.open(bytes, password);
+    return session;
+  };
+  const stale = await open(before);
+  owner.purge([gone]);
+  const after = await owner.save();
+  owner.accept();
+  const ids = (session: VaultSession) => session.list().map((e) => e.id);
+  assert.deepEqual(ids(await open(after)), [kept]);
+  // An older copy merged into the new one, and the new one into an older copy.
+  const reopened = await open(after);
+  assert.equal(await reopened.merge(before), 0);
+  assert.deepEqual(ids(reopened), [kept]);
+  assert.equal(await stale.merge(after), 0);
+  assert.deepEqual(ids(stale), [kept]);
+  // An older copy that still changed the entry in its bin brings nothing back either.
+  const late = await open(before);
+  late.flag(gone, "LumenFavorite", true);
+  assert.equal(await late.merge(after), 0);
+  assert.deepEqual(ids(late), [kept]);
+  assert.deepEqual(ids(await open(await late.save())), [kept]);
+  // Restored or changed elsewhere before this deletion was published: it stays.
+  for (const change of [
+    (s: VaultSession) => s.flag(gone, "LumenTrash", false),
+    (s: VaultSession) => s.put(gone, { Title: "Gone name", Password: "newer-secret" }),
+  ]) {
+    const here = await open(before),
+      there = await open(before);
+    here.purge([gone]);
+    change(there);
+    await here.merge(await there.save());
+    assert.deepEqual(new Set(ids(here)), new Set([gone, kept]));
+  }
+  // The other client's recycle group, with an attachment: both leave the file.
+  const native = await open(before);
+  const db = native.db!;
+  db.createRecycleBin();
+  const entry = db.createEntry(db.getDefaultGroup());
+  entry.fields.set("Title", "Attached");
+  const binary = await db.createBinary(new TextEncoder().encode("attached-bytes").buffer);
+  entry.binaries.set("a.txt", binary);
+  db.remove(entry);
+  assert.equal(native.list().find((e) => e.id === entry.uuid.id)?.trash, true);
+  native.purge([entry.uuid.id]);
+  const clean = await open(await native.save());
+  assert(!ids(clean).includes(entry.uuid.id));
+  assert.equal(clean.db!.binaries.getAll().length, 0);
+}

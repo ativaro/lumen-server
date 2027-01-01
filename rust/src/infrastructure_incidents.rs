@@ -619,7 +619,7 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
     {
         return Err(invalid());
     }
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',i.state,'note',i.note_id,'title',i.title,'collection',s.collection,'day',to_char(i.opened,'DD.MM.YYYY'),'runs',EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id WHERE t.id=$2 AND c.id=ANY(i.tasks)),'report',EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id WHERE t.id=$2 AND c.id=i.report_task)) FROM infrastructure_incidents i LEFT JOIN infrastructure_systems s ON s.id=i.systems[1] WHERE i.id=$1 AND i.user_id=lumen_uid()")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',i.state,'note',i.note_id,'systems',i.systems,'title',i.title,'collection',s.collection,'day',to_char(i.opened,'DD.MM.YYYY'),'runs',EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id WHERE t.id=$2 AND c.id=ANY(i.tasks)),'report',EXISTS(SELECT 1 FROM tasks t JOIN tasks c ON c.conversation_id=t.conversation_id WHERE t.id=$2 AND c.id=i.report_task)) FROM infrastructure_incidents i LEFT JOIN infrastructure_systems s ON s.id=i.systems[1] WHERE i.id=$1 AND i.user_id=lumen_uid()")
         .bind(body.incident)
         .bind(task)
         .fetch_optional(tx.connection())
@@ -668,6 +668,8 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
         .bind(owner.sql())
         .fetch_optional(tx.connection())
         .await?;
+    // A report laid down anew is named in the log of each system concerned; one replaced is there.
+    let new = kept.is_none();
     let note = match (kept, row["note"].as_str().and_then(|id| id.parse().ok())) {
         (Some(revision), Some(note)) => {
             let write = crate::document_write::Write::parse(
@@ -692,6 +694,27 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
         .bind(note)
         .execute(tx.connection())
         .await?;
+    if new {
+        // The title comes from events and the model: one line that cannot end the link or start a heading.
+        let label: String = title
+            .chars()
+            .map(|c| {
+                if c.is_control() || "[]()".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let now = crate::infrastructure_changes::log_time(tx).await?;
+        let entry =
+            format!("\n### {now} UTC · Störfall\n\n- [{label}](/?app=note&document={note})\n");
+        for system in row["systems"].as_array().into_iter().flatten() {
+            if let Some(system) = system.as_str().and_then(|id| id.parse().ok()) {
+                crate::infrastructure_changes::enter_log(tx, system, &entry, None).await?;
+            }
+        }
+    }
     Ok(json!({"note_id":note,"title":title,
         "note":"The report is a note in Notes now; the user opens it from the Störfall in the app. Say in one sentence that it is there."}))
 }

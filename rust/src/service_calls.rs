@@ -411,6 +411,7 @@ pub(crate) async fn lapse(db: &Database) -> Result<(usize, usize), ApiError> {
     let ended = overdue(db).await;
     // Held steps and the Mitteilungen of what waits: after what was due has ended, and also where that failed for one.
     crate::acts::tidy(db).await?;
+    crate::purge::mail::due(db).await?;
     ended
 }
 

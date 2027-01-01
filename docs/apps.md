@@ -135,8 +135,8 @@ See [Media contract](media-contract.md).
 
 The person's own start page: bookmarks with an address (HTTP or HTTPS, without user name and password), name, group and
 at most one sentence with its time. Search on the page (key `/`, Enter opens the first
-hit), trash with restoring and permanent deletion (`DELETE /api/bookmarks/trash`, with `?id=` for one
-bookmark; only the person on the page, not Lumen's tool). Bookmarks belong only to the person; there is no sharing.
+hit), trash with restoring and permanent deletion (`POST /api/trash/bookmarks`: first the exact list,
+then the same ids with its signature; only the person, not Lumen's tool). Bookmarks belong only to the person; there is no sharing.
 
 Asking Lumen: the line beside the search, “Lumen: Why?” on a bookmark that does not answer, “Set up my
 start page” on the empty page and “Ask Lumen about this” in the details start an ordinary conversation

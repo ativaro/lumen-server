@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     Json,
     body::Body,
-    extract::{Path, Query, Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
@@ -638,36 +638,6 @@ pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<V
     let tiles = apply(&mut tx, changes, personal).await?;
     tx.commit().await?;
     Ok(Json(json!({"tiles": tiles})))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Purged {
-    id: Option<Uuid>,
-}
-
-/// Deletes for good what is in the trash: the one bookmark named, else all of it. This is the person's own act on
-/// the page; Lumen's tool only moves bookmarks into the trash and back.
-pub async fn purge(
-    State(db): State<Database>,
-    Query(wanted): Query<Purged>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::DELETE, Scope::Area("tasks"))
-        .await?;
-    let removed = sqlx::query(
-        "DELETE FROM bookmarks WHERE deleted IS NOT NULL AND ($1::uuid IS NULL OR id=$1)",
-    )
-    .bind(wanted.id)
-    .execute(tx.connection())
-    .await?
-    .rows_affected();
-    if removed == 0 && wanted.id.is_some() {
-        return Err(GONE);
-    }
-    tx.commit().await?;
-    Ok(Json(json!({"removed": removed})))
 }
 
 /// A bookmark's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.

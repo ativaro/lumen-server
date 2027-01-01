@@ -271,8 +271,12 @@ async fn come(
         let Some((key, sequence)) = hers(&payload, of, starts) else {
             continue;
         };
-        held = true;
         let one = &payload["_exceptions"][&key];
+        // Deleted for good there: this time stands as a Termin of its own below.
+        if one["purged"] == true {
+            continue;
+        }
+        held = true;
         if one["cancelled"] != true {
             continue;
         }
@@ -521,15 +525,21 @@ async fn stand(
     starts: Timestamp,
 ) -> Result<(), ApiError> {
     let event = id(who.1, who.2);
-    let there: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM inbox_calendar_events WHERE id=$1 AND creator_id=lumen_uid() FOR UPDATE",
+    let purged: Option<bool> = sqlx::query_scalar(
+        "SELECT purged IS NOT NULL FROM inbox_calendar_events WHERE id=$1 AND creator_id=lumen_uid() FOR UPDATE",
     )
     .bind(event)
     .fetch_optional(tx.connection())
     .await?;
-    match there {
+    match purged {
         None => write(tx, who, (title, text), starts, None).await,
-        Some(_) => restore(tx, event, starts).await,
+        Some(false) => restore(tx, event, starts).await,
+        // Deleted for good: its id stays taken, the Termin stands under the other one.
+        Some(true) => {
+            let once = Some(Uuid::new_v5(&event, b"once"));
+            let zone = delivery::settings(tx).await?.quiet().2.to_owned();
+            put(tx, who, once, (title, text), &zone, starts, None).await
+        }
     }
 }
 
@@ -544,7 +554,7 @@ async fn restore(
         moved_to!(
             "(payload-'_trashed'-'_trashed_from')||jsonb_build_object('_restored_from',revision)"
         ),
-        " WHERE id=$1 AND creator_id=lumen_uid() AND payload->>'_trashed'='true' RETURNING calendar_id"
+        " WHERE id=$1 AND creator_id=lumen_uid() AND purged IS NULL AND payload->>'_trashed'='true' RETURNING calendar_id"
     ))
     .bind(event)
     .bind(starts.to_string())
@@ -831,7 +841,10 @@ async fn take_back(
 ) -> Result<(), ApiError> {
     let ids: Vec<Uuid> = meetings
         .iter()
-        .map(|meeting| id(*meeting, person))
+        .flat_map(|meeting| {
+            let event = id(*meeting, person);
+            [event, Uuid::new_v5(&event, b"once")]
+        })
         .collect();
     let mut calendars: Vec<Uuid> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=payload||jsonb_build_object('_trashed',true,'_trashed_from',revision),revision=revision+1,updated=now() WHERE id=ANY($1) AND NOT coalesce((payload->>'_trashed')::boolean,false) RETURNING calendar_id")
         .bind(ids)

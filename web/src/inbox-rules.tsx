@@ -1,5 +1,6 @@
+import { usePurge } from './purge';
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ExternalLink,Plus,Trash2} from 'lucide-react';
+import {ArrowLeft,ExternalLink,Plus,Trash2,X} from 'lucide-react';
 import {api} from './api';
 import {inboxTemplate} from './inbox-template';
 import {tr} from './i18n';
@@ -25,6 +26,7 @@ export function InboxRules({initial,accounts,canCreate,onDirty,onContext,initial
  useEffect(()=>{void act(async()=>{await load();const result=await api<Project[]>('/inbox/projects');setProjects(result);setTemplates(await api('/inbox/rule-templates'));if(initialTemplate&&startedTemplate.current!==initialTemplate){await useTemplate(initialTemplate);startedTemplate.current=initialTemplate;}if(open&&startedTemplate.current!==open){startedTemplate.current=open;setEntry(await api<Entry>('/inbox/rules/'+open));}});},[trash,initialTemplate,open]);
  useEffect(()=>{onContext(entry?{area:'rules',resource:entry.id,title:entry.title}:{area:'rules'});},[entry?.id,entry?.revision,onContext]);
  useEffect(()=>{if(!entry)onDirty(creating);return()=>onDirty(false);},[creating,entry,onDirty]);
+ const purge=usePurge('rules',()=>void act(()=>load()));
  async function useTemplate(id:string){const value=await inboxTemplate('rule',id);setPlan(value.plan);setName(value.title);setRequest('');setPolicy(value.policy);setCreating(true);setReuse(null);setReview(false);operation.current=crypto.randomUUID();}
  function begin(){setPolicy('');setPlan(blank());setName('');setRequest('');setCreating(true);setReuse(null);setReview(false);operation.current=crypto.randomUUID();}
  function back(){setEntry(null);setPolicy('');setCreating(false);setReuse(null);setReview(false);setPick(null);onDirty(false);void act(()=>load());}
@@ -48,7 +50,8 @@ export function InboxRules({initial,accounts,canCreate,onDirty,onContext,initial
    <section className="li-rule-templates" aria-label={tr('Was soll Lumen begleiten?')}>{templates.map(item=><button key={item.id} disabled={busy||!canCreate} onClick={()=>void act(()=>useTemplate(item.id))}><strong>{tr(item.title)}</strong><span>{tr(item.description)}</span></button>)}</section>
    <div className="lc-actions"><button disabled={busy||!canCreate} onClick={()=>void act(async()=>{const result=await api<{items:Entry[]}>('/code-library?kind=automation');setPick(result.items.filter(e=>e.manual_blocks));})}>{tr('Vorhandenen Ablauf verwenden')}</button><button onClick={()=>setTrash(v=>!v)}><Trash2 size={16}/>{tr(trash?'Aktive Regeln':'Papierkorb')}</button></div>
    {pick&&<section className="panel"><h3>{tr('Denselben Ablauf als Mailregel verwenden')}</h3>{pick.map(item=><button key={item.id} onClick={()=>void act(async()=>{const value=await api<Entry>('/code-library/'+item.id);const flow=JSON.parse(value.definition.flow);if(flow.version!==3)throw Error(tr('Dieser Ablauf verwendet eine ältere Bausteinform.'));setPlan({...flow,nodes:[blank().nodes[0],...flow.nodes.slice(1)]});setName(value.title);setPolicy(value.definition.assistant_policy||'');setReuse(value);setCreating(true);setPick(null);})}>{item.title}</button>)}<button onClick={()=>setPick(null)}>{tr('Schließen')}</button></section>}
-   {rows.map(item=><button className="li-draft-row" disabled={busy} key={item.id} onClick={()=>void act(async()=>setEntry(await api<Entry>('/inbox/rules/'+item.id)))}><span><strong>{item.title}</strong><small>{tr(entryStatus(item))}</small></span><span>{tr('Öffnen')}</span></button>)}
+   {trash&&rows.length>0&&<div className="lc-actions"><button disabled={busy||!canCreate} onClick={()=>purge.ask({all:true})}>{tr('Papierkorb leeren')}</button></div>}{purge.dialog}
+   {rows.map(item=><div key={item.id} className="li-rule-row"><button className="li-draft-row" disabled={busy} onClick={()=>void act(async()=>setEntry(await api<Entry>('/inbox/rules/'+item.id)))}><span><strong>{item.title}</strong><small>{tr(entryStatus(item))}</small></span><span>{tr('Öffnen')}</span></button>{trash&&<button disabled={busy||!canCreate} aria-label={tr('Endgültig löschen')+': '+item.title} onClick={()=>purge.ask({ids:[item.id]})}><X size={16}/></button>}</div>)}
    {!rows.length&&!busy&&<p className="li-empty">{tr(trash?'Keine Regeln im Papierkorb.':'Noch keine Regeln. Beschreibe, was Lumen mit neuer Post machen soll, oder starte aus einer Mail.')}</p>}{next!==null&&<button disabled={busy} onClick={()=>void act(()=>load(next))}>{tr('Mehr laden')}</button>}
   </>}
  </section>;

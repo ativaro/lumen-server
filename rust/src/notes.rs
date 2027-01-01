@@ -195,7 +195,7 @@ pub async fn trash(
           'title',coalesce(nullif(d.title,''),v.title,'Gelöschte Notiz'),'body',coalesce(nullif(d.body,''),v.body,''),
           'restorable',v.title IS NOT NULL)
         FROM documents d LEFT JOIN LATERAL(SELECT title,body FROM note_versions WHERE document_id=d.id ORDER BY revision DESC LIMIT 1) v ON true
-        WHERE d.kind='note' AND d.deleted AND (NOT $2 OR lumen_data_role(d.data_owner) IN ('manager','editor'))
+        WHERE d.kind='note' AND d.deleted AND d.purged IS NULL AND (NOT $2 OR lumen_data_role(d.data_owner) IN ('manager','editor'))
         ORDER BY d.updated DESC,d.id LIMIT 100 OFFSET $1
     "#).bind(offset).bind(writable).fetch_all(tx.connection()).await?;
     tx.commit().await?;
@@ -227,6 +227,11 @@ pub async fn trash(
     let (encoded, slot) = result;
     crate::document_page::response(db, headers, ids, "notes", "note", encoded, slot).await
 }
+
+pub(crate) const PURGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Diese Notiz wurde endgültig gelöscht.",
+);
 
 #[derive(Deserialize)]
 struct Restore {
@@ -292,6 +297,9 @@ pub(crate) async fn restore_in(
         .map_err(policy)?;
     let current:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND kind='note' AND data_owner=$2::text::lumen_data_owner FOR UPDATE OF d")
         .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
+    if !current.0["purged"].is_null() {
+        return Err(PURGED);
+    }
     if current.0["revision"] != revision {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -572,6 +580,18 @@ pub async fn change(
     let title = if body.deleted { "" } else { &body.title };
     let text = if body.deleted { "" } else { &body.body };
     let readable = old.as_ref().is_some_and(|old| old.0["ai_allowed"] == true);
+    // An older copy of a note that is deleted for good brings nothing back; that it was deleted too is said again.
+    if let Some(old) = &old
+        && !old.0["purged"].is_null()
+    {
+        if !body.deleted {
+            return Err(PURGED);
+        }
+        tx.commit().await?;
+        return Ok(Json(
+            json!({"applied":true,"note":file_read::public(old.0.clone())}),
+        ));
+    }
     let row = if let Some(old) = old {
         let assets = if assets_provided {
             json!(body.assets)
@@ -608,7 +628,7 @@ pub async fn change(
                 "Notiz fehlt. Abgleich erneut laden.",
             ));
         }
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='note'").bind(owner.sql()).fetch_one(tx.connection()).await?;
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='note' AND purged IS NULL").bind(owner.sql()).fetch_one(tx.connection()).await?;
         if count >= 5000 {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,

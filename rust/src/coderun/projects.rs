@@ -1150,6 +1150,20 @@ impl Projects {
         Ok(())
     }
 
+    /// End everything of projects that were deleted for good and drop their folders.
+    pub(crate) fn forget(&self, gone: &[(String, String)]) -> Outcome<()> {
+        self.reconcile(gone)?;
+        for (actor, identity) in gone {
+            match std::fs::remove_dir_all(self.project(actor, identity, None)?.root) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Hourly: drop process output older than the retention.
     pub(crate) fn retention(&self) {
         let mut cleaned = self.cleaned.lock().expect("retention");

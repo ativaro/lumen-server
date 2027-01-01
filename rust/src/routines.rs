@@ -877,19 +877,19 @@ async fn enable_value(
     Ok(json!({"ok":true}))
 }
 
-pub async fn delete(
-    State(db): State<Database>,
-    Path(id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
-    let (row, _) = writable(&mut tx, id).await?;
+/// The routine, the row it was, the runs stopped here that had started commands on a computer and a look under way:
+/// both are called off after the commit.
+pub(crate) async fn remove_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(Value, Vec<Uuid>, Option<SqlJson<Value>>), ApiError> {
+    let (row, _) = writable(tx, id).await?;
     let mut look = None;
     // Runs stopped here that had started commands on a computer.
     let mut commands = vec![];
     let user = tx.session.id;
     if row["origin"] == "lumen" {
-        crate::wake::stop(&mut tx, id).await?;
+        crate::wake::stop(tx, id).await?;
     } else {
         // Deleting a routine ends every question of its runs that is still open and every pending continuation, while
         // we still know which runs are hers: it clears tasks.routine_id, and her yes would then no longer ask for the
@@ -911,7 +911,7 @@ pub async fn delete(
         let token = crate::automation_policy::token(user, id);
         let mut turns = vec![];
         for root in roots {
-            turns.extend(crate::code_flow::turns(&mut tx, root).await?);
+            turns.extend(crate::code_flow::turns(tx, root).await?);
             let woken: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tasks WHERE conversation_id=$1 AND actor_id=lumen_uid() AND jsonb_exists(engine_trace->'automation_origin',$2)")
                 .bind(root).bind(&token).fetch_all(tx.connection()).await?;
             turns.extend(woken);
@@ -920,9 +920,9 @@ pub async fn delete(
             .iter()
             .map(|turn| crate::wake::allowed_wake(user, *turn))
             .collect();
-        crate::wake::end_open(&mut tx, &wakes).await?;
-        commands = stop_waiting(&mut tx, &turns).await?;
-        decline_open(&mut tx, &turns).await?;
+        crate::wake::end_open(tx, &wakes).await?;
+        commands = stop_waiting(tx, &turns).await?;
+        decline_open(tx, &turns).await?;
         // Nothing of the routine's own goes on.
         tx.closed.retain(|turn| !turns.contains(turn));
         // A look under way ends with its routine; the clock can no longer find it.
@@ -934,6 +934,17 @@ pub async fn delete(
         .await?
         .flatten();
     }
+    Ok((row, commands, look))
+}
+
+pub async fn delete(
+    State(db): State<Database>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
+    let user = tx.session.id;
+    let (row, commands, look) = remove_in(&mut tx, id).await?;
     tx.commit().await?;
     for run in commands {
         crate::own_computer::cancelled(user, run).await;

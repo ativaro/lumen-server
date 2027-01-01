@@ -769,9 +769,9 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
   // A card in Chat & Meet leads to its system or Störfall, once the Bestand is there.
   const jumped = useRef("");
   useEffect(() => {
-    if (!state || !jump || jumped.current === jump.id) return;
-    jumped.current = jump.id;
-    if (jump.kind === "system") openSystem(jump.id);
+    if (!state || !jump || jumped.current === jump.id + (jump.task ?? "")) return;
+    jumped.current = jump.id + (jump.task ?? "");
+    if (jump.kind === "system") { openSystem(jump.id); if (jump.task) setViewing(`${jump.id}/${jump.task}`); }
     else if (jump.kind === "incident") openIncident(jump.id);
   }, [jump, state]);
   useEffect(() => {

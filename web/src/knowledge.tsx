@@ -1,6 +1,6 @@
 import {liveRefresh} from "./live-refresh";
 import { NoteCapture } from "./note-capture";
-import { NoteConnections } from "./note-connections";
+import { NoteConnections, SystemTasks } from "./note-connections";
 import { InChat } from "./chat-links";
 import { NoteColumns } from "./note-columns";
 import { NoteDiscuss } from "./note-discuss";
@@ -44,7 +44,7 @@ import { Menu, menuBelow, type MenuTarget } from "./menu";
 const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Anleitungen", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Point = { line: number; text: string };
-type Collection = { name: string; count: number; can_write?: boolean };
+type Collection = { name: string; count: number; app_tasks?: number; can_write?: boolean };
 export type Doc = {
   id: string;
   can_write: boolean;
@@ -136,6 +136,8 @@ export function Documents({
   const query = new URLSearchParams({ kind, q });
   if (kind === "note" && collection !== null)
     query.set("collection", collection);
+  // The tasks of the Infrastructure app are listed there; a search still finds them.
+  if (kind === "note") query.set("tasks", "app");
   if (kind === "memory" && collection !== null) query.set("memory_category", collection);
   const stuck = dirty && (saving.state === "refused" || saving.state === "ended");
   // Not an ordinary effect: that one reaches the shell a render later, and a "Zurück" arriving in between would leave unasked.
@@ -173,7 +175,7 @@ export function Documents({
   useEffect(() => {
     let active = true;
     // The previous list stays in place until the new one has arrived; one last read for this selection shows at once.
-    const known = lastRead<Doc[]>("/documents?" + query), folders = lastRead<Collection[]>("/note-collections"),
+    const known = lastRead<Doc[]>("/documents?" + query), folders = lastRead<Collection[]>("/note-collections?tasks=app"),
       profile = lastRead<{can_create: boolean}>("/me");
     // The entry opened from it gives way to what the server says now, unless it was edited meanwhile.
     let opened: Doc | undefined;
@@ -186,7 +188,7 @@ export function Documents({
       try {
         const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<Collection[]>("/note-collections"),
+          api<Collection[]>("/note-collections?tasks=app"),
           api<{can_create: boolean}>("/me"),
         ]);
         if (active) {
@@ -219,7 +221,7 @@ export function Documents({
       try {
         const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<Collection[]>("/note-collections"),
+          api<Collection[]>("/note-collections?tasks=app"),
           api<{can_create: boolean}>("/me"),
         ]);
         const selected = selectedNote.current;
@@ -369,7 +371,7 @@ export function Documents({
   /** The owner of a shared collection is named through one of its notes. */
   async function collectionTarget(name: string) {
     const known = docs.find(item => item.collection === name) ?? (doc?.collection === name ? doc : undefined);
-    const id = known?.id ?? (await api<Doc[]>("/documents?" + new URLSearchParams({ kind, q: "", collection: name })))[0]?.id;
+    const id = known?.id ?? (await api<Doc[]>("/documents?" + new URLSearchParams({ kind, q: "", collection: name, ...(kind === "note" && { tasks: "app" }) })))[0]?.id;
     return id ? "?document_id=" + id : "";
   }
   const renameCollection = (name: string) => {
@@ -677,6 +679,7 @@ export function Documents({
             />
             {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => change({...doc, body})}/>}
             </div>
+            {kind === "note" && doc.collection === "Infrastruktur" && <SystemTasks key={"system:" + doc.id} id={doc.id} revision={doc.revision}/>}
             <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>
             {kind === "note" && <InChat closed kind="note" id={doc.id} title={doc.title}/>}
             {kind === "memory" && <InChat closed share={false} kind="memory" id={doc.id} title={doc.title}/>}
@@ -752,9 +755,9 @@ export function Documents({
       {menu && managed !== null && (
         <Menu target={menu} label={tr("Sammlung verwalten")} close={() => setMenu(null)}>
           <button role="menuitem" disabled={busy} onClick={() => renameCollection(managed)}><Pencil size={16} />{tr("Umbenennen oder verschieben …")}</button>
-          <button role="menuitem" disabled={busy || collections.some(row => row.name === managed && row.count > 0)}
+          <button role="menuitem" disabled={busy || collections.some(row => row.name === managed && row.count + (row.app_tasks ?? 0) > 0)}
             onClick={() => void removeCollection(managed)}><Trash2 size={16} />{tr("Leere Sammlung entfernen")}</button>
-          {collections.some(row => row.name === managed && row.count > 0) && <p>{tr("Entfernen geht nur, wenn die Sammlung leer ist.")}</p>}
+          {collections.some(row => row.name === managed && row.count + (row.app_tasks ?? 0) > 0) && <p>{tr("Entfernen geht nur, wenn die Sammlung leer ist.")}</p>}
         </Menu>
       )}
       {menu?.id === "move" && doc && (

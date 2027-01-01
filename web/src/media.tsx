@@ -1,6 +1,6 @@
 import { accountFetch } from "./account-request.ts";
 import { useEffect, useState, useRef } from "react";
-import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check } from "lucide-react";
+import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check, X } from "lucide-react";
 import { api, csrf, states, type Task, needsAI } from "./api";
 import { ConnectAI, ProviderNote } from "./conversations";
 import { ContextPicker, type Attachment } from "./context-picker";
@@ -17,6 +17,7 @@ import { Answer } from "./answer";
 import { AudioLinks } from "./audio-links";
 import { InChat } from "./chat-links";
 import { AudioVoices } from "./audio-voices";
+import {usePurge} from "./purge";
 import "./media.css";
 
 type Recording = { id: string; name: string; mime: string; size: number; created?:string };
@@ -229,6 +230,10 @@ export function Media({
   useEffect(() => {
     void run(refresh);
   }, [trash]);
+  const purge = usePurge("audio", () => {
+    if (record?.archived) clearRecord();
+    void run(refresh);
+  }, () => <p>{tr("Gelöscht werden die gespeicherten Texte samt allen Fassungen. Die Aufnahme bleibt in Drive.")}</p>);
   function clearRecord() {
     setRecord(null); setRecordTitle(""); setInstruction(""); setText(""); setAttachments([]); setFile(null); setAudio("");
     newId.current = crypto.randomUUID(); baseTitle.current = ""; setAdopt(""); setFileJob(""); setHeard("");
@@ -368,6 +373,7 @@ export function Media({
         <div className="audio-library-items">
           {shownRecords.map(value=><div className={"audio-library-row "+(record?.id===value.id?"selected":"")} key={value.id}>
             <button className="audio-library-item" disabled={busy||recordingDirty} onClick={()=>void run(()=>loadRecord(value.id))}>{value.recording?<Mic size={19}/>:<FileText size={19}/>}<span><strong>{value.title}</strong><small>{tr(value.mode==="radio"?"Hörstück":value.recording?"Aufnahme mit Text":"Text ohne Ton")}</small></span>{meeting&&day(value.updated)}</button>
+            {value.archived&&<button className="audio-row-action" disabled={busy||recordingDirty||!canCreate} aria-label={tr("Endgültig löschen")+": "+value.title} onClick={()=>void run(()=>purge.ask({ids:[value.id]}))}><X size={15}/></button>}
             <button className="audio-row-action" disabled={busy||recordingDirty||!canCreate} aria-label={tr(value.archived?"Wiederherstellen":"In Papierkorb verschieben")+": "+value.title} onClick={()=>void run(async()=>{
               if(record?.id===value.id&&dirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
               await api("/media/records/"+value.id+"/archive",{revision:value.revision,archived:!value.archived},"PATCH");
@@ -383,6 +389,8 @@ export function Media({
           {!jobs.length&&<p className="muted">{tr("Noch keine Audio-Ergebnisse.")}</p>}
           {jobs.map(task=><button className={"audio-history-item "+(selectedTask?.id===task.id?"selected":"")} key={task.id} onClick={()=>showTask(task)}><strong>{task.title}</strong><small>{tr(states[task.state]||task.state)}</small></button>)}
         </details>
+        {trash&&records.length>0&&<button className="secondary" disabled={busy||recordingDirty||!canCreate} onClick={()=>void run(()=>purge.ask({all:true}))}><Trash2 size={16}/>{tr("Papierkorb leeren")}</button>}
+        {purge.dialog}
         <button className="audio-trash" aria-pressed={trash} disabled={busy||recordingDirty} onClick={()=>{if(canLeave()){clearRecord();setTrash(!trash);}}}><Trash2 size={16}/>{tr(trash?"Zur Bibliothek":"Papierkorb")}</button>
       </aside>
       <section className="audio-editor" aria-label={tr("Audio bearbeiten")}>

@@ -50,7 +50,7 @@ async page=>{
   await dialog.getByRole('button',{name:'In den Papierkorb',exact:true}).click();await dialog.waitFor({state:'detached'});
   assert((await api('/code-library/'+item.id,undefined,'GET')).value.archived,'archive '+item.kind);
  }
- const filters=page.locator('.lc-archive-filter');if(!await filters.evaluate(el=>el.open))await filters.locator('summary').click();await filters.getByLabel('Archivierte Einträge anzeigen').check();
+ const filters=page.locator('.lc-archive-filter');if(!await filters.evaluate(el=>el.open))await filters.locator('summary').click();await filters.getByLabel('Papierkorb anzeigen').check();
  for(const item of Object.values(fixtures)){
   await row(item.title).getByRole('button',{name:'Wiederherstellen: '+item.title,exact:true}).click();
   dialog=page.getByRole('dialog',{name:'Wiederherstellen',exact:true});await dialog.getByRole('button',{name:'Wiederherstellen',exact:true}).click();await dialog.waitFor({state:'detached'});

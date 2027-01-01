@@ -326,6 +326,8 @@ pub(crate) async fn signed_in(db: &Database, user: Uuid, service: Uuid) -> Resul
 }
 
 struct Candidate {
+    /// Of a contact of hers: what is kept of this answer loses the words with it (`purge/receipts.rs`).
+    contact: Value,
     name: String,
     email: String,
     source: &'static str,
@@ -348,7 +350,7 @@ pub(crate) async fn suggest_in(
     connected: Vec<(String, String)>,
 ) -> Result<Value, ApiError> {
     let (needle, pattern) = needle(Search { query })?;
-    let mut contacts:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT payload FROM inbox_contacts WHERE NOT coalesce((payload->>'trashed')::boolean,false) AND concat_ws(' ',payload->>'name',payload->>'email') ILIKE $1 ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30").bind(&pattern).fetch_all(tx.connection()).await?;
+    let mut contacts:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT payload||jsonb_build_object('id',id) FROM inbox_contacts WHERE NOT coalesce((payload->>'trashed')::boolean,false) AND concat_ws(' ',payload->>'name',payload->>'email') ILIKE $1 ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30").bind(&pattern).fetch_all(tx.connection()).await?;
     contacts.extend(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT c.payload FROM inbox_provider_contacts c JOIN inbox_contact_sources s ON s.account_id=c.account_id AND s.complete_id=c.scan_id JOIN mail_accounts a ON a.id=c.account_id AND NOT a.revoked AND a.preferences ? 'bridge' WHERE concat_ws(' ',c.payload->>'name',c.payload->>'email') ILIKE $1 ORDER BY c.payload->>'name',c.id LIMIT 30").bind(&pattern).fetch_all(tx.connection()).await?);
     let own = own_addresses(tx).await?;
     let recent:Vec<String>=sqlx::query_scalar("SELECT concat_ws(', ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked WHERE concat_ws(' ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') ILIKE $1 ORDER BY m.updated DESC,m.id LIMIT 200").bind(&pattern).fetch_all(tx.connection()).await?;
@@ -365,6 +367,7 @@ pub(crate) async fn suggest_in(
             *usage.entry(key.clone()).or_default() += 1;
             recent_rank.entry(key).or_insert(index as i64);
             known.push(Candidate {
+                contact: Value::Null,
                 name,
                 email,
                 source: "mail",
@@ -389,12 +392,14 @@ pub(crate) async fn suggest_in(
     for item in contacts
         .iter()
         .map(|row| Candidate {
+            contact: row.0["id"].clone(),
             name: name(text(&row.0, "name")),
             email: text(&row.0, "email").to_owned(),
             source: "contact",
             favorite: row.0["favorite"] == true,
         })
         .chain(connected.into_iter().map(|(name, email)| Candidate {
+            contact: Value::Null,
             name,
             email,
             source: "google",
@@ -437,11 +442,13 @@ pub(crate) async fn suggest_in(
         let name = folded(text(g, "name"));
         (!name.starts_with(&needle), name)
     });
-    groups.extend(
-        found
-            .into_iter()
-            .map(|item| json!({"name":item.name,"email":item.email,"source":item.source})),
-    );
+    groups.extend(found.into_iter().map(|item| {
+        let mut row = json!({"name":item.name,"email":item.email,"source":item.source});
+        if item.contact.is_string() {
+            row["contact_id"] = item.contact;
+        }
+        row
+    }));
     groups.truncate(10);
     Ok(json!(groups))
 }

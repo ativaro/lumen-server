@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -666,7 +667,7 @@ def test_the_paired_computer_follows_the_event_stream_instead_of_asking_again_an
             lines = response.iter_lines()
             ok(send(ben, chat if client is other else own, 'Noch eins'))
             ok(client.post('/bridge/notifications/reminders',
-                           json=dict(title='Marke', due='2027-01-01T00:00:00Z', idempotency_key=str(uuid.uuid4()))))
+                           json=dict(title='Marke', due=(datetime.now(UTC) + timedelta(days=1)).isoformat(), idempotency_key=str(uuid.uuid4()))))
             with connection() as db:
                 newest = db.execute('SELECT max(id) id FROM events').fetchone()['id']
             frames = []

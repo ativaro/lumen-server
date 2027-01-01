@@ -15,7 +15,7 @@ async page=>{
  await button('Testlauf').click();await button('Test starten').click();await button('Aktivieren').waitFor({state:'visible'});
  await page.getByText('Erfolgreich',{exact:true}).waitFor({state:'visible'});await button('Aktivieren').click();await button('Pausieren').waitFor({state:'visible'});
  await button('In den Papierkorb: Neue Offerten prüfen').click();await button('In den Papierkorb').click();await button('Papierkorb').click();
- await button('Neue Offerten prüfen Archiviert Öffnen').click();await button('Wiederherstellen: Neue Offerten prüfen').click();await button('Wiederherstellen').click();await button('Aktive Regeln').click();
+ await button('Neue Offerten prüfen Im Papierkorb Öffnen').click();await button('Wiederherstellen: Neue Offerten prüfen').click();await button('Wiederherstellen').click();await button('Aktive Regeln').click();
  await page.getByRole('button').filter({hasText:'Neue Offerten prüfen'}).click();
  assert(await page.getByRole('link',{name:'In Code & Automation öffnen',exact:true}).getAttribute('href')===link,'Same Code identity after restore');
  assert(!(await button('Aktivieren').isEnabled()),'Restored rule remains paused and needs a new test');

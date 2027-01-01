@@ -847,8 +847,12 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
-            "/api/bookmarks/trash",
-            axum::routing::delete(crate::bookmarks::purge),
+            "/api/trash/mail",
+            axum::routing::post(crate::purge::mail::trash),
+        )
+        .route(
+            "/api/trash/{kind}",
+            axum::routing::post(crate::purge::trash),
         )
         .route(
             "/api/bookmarks/check",
@@ -2407,6 +2411,10 @@ pub fn router(database: Database) -> Router {
                 .patch(crate::document_write::edit)
                 .delete(crate::document_write::delete)
                 .head(not_allowed),
+        )
+        .route(
+            "/api/documents/{identity}/system",
+            get(crate::infrastructure_guides::of_note).head(not_allowed),
         )
         .route(
             "/api/documents/{identity}/export",

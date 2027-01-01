@@ -59,18 +59,22 @@ pub async fn browse(
     if offset < 0 {
         return Err(invalid());
     }
-    let trash_owner = crate::file_upload::Owner(request.session.id, None);
-    let personal_trash = scope == "trash" && matches!(request.session.device, Device::Browser);
-    let protected = if personal_trash {
-        crate::drive_edit::trash::protected_folders(&mut request, &trash_owner).await?
-    } else {
-        Vec::new()
-    };
+    let personal_trash = scope == "trash" && crate::purge::person(&mut request).await.is_ok();
+    // Her own trash and that of the projects she manages, without their photo folders.
+    let mut owners = Vec::new();
+    let mut protected = Vec::new();
+    if personal_trash {
+        for (owner, _) in crate::drive_edit::trash::owners(&mut request, None).await? {
+            protected
+                .extend(crate::drive_edit::trash::protected_folders(&mut request, &owner).await?);
+            owners.push(owner.sql());
+        }
+    }
     let can_empty = personal_trash && sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=$1::text::lumen_data_owner AND trashed
+        "SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=ANY($1::text[]::lumen_data_owner[]) AND trashed
            AND current AND purpose='user' AND (folder_id IS NULL OR NOT folder_id=ANY($2)))
-         OR EXISTS(SELECT 1 FROM file_folders WHERE data_owner=$1::text::lumen_data_owner AND trashed AND NOT id=ANY($2))"
-    ).bind(trash_owner.sql()).bind(&protected).fetch_one(request.connection()).await?;
+         OR EXISTS(SELECT 1 FROM file_folders WHERE data_owner=ANY($1::text[]::lumen_data_owner[]) AND trashed AND NOT id=ANY($2))"
+    ).bind(&owners).bind(&protected).fetch_one(request.connection()).await?;
     let hide_photos = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|c| c == "photos");
     let pattern = format!(
@@ -87,7 +91,8 @@ pub async fn browse(
         r#"SELECT to_jsonb(page) FROM (
         SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
         f.version,f.revision,f.current,f.folder_id,f.trashed,
-        ($10 AND f.trashed AND (f.data_owner).user_id=lumen_uid() AND (f.data_owner).project_id IS NULL
+        ($10 AND f.trashed AND coalesce(CASE WHEN (f.data_owner).project_id IS NULL THEN (f.data_owner).user_id=lumen_uid()
+            ELSE lumen_data_role(f.data_owner)='manager' END,false)
           AND (f.folder_id IS NULL OR NOT f.folder_id=ANY($11))) AS can_purge,
         (coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false)
          OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
@@ -305,7 +310,8 @@ pub async fn confirm_purges(
         let confirmed: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT subject FROM events
              WHERE subject=ANY($1) AND kind=$2 AND id<=$3
-             AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL
+             AND CASE WHEN (data_owner).project_id IS NULL THEN (data_owner).user_id=lumen_uid()
+                ELSE lumen_data_role(data_owner) IS NOT NULL END
              ORDER BY subject",
         )
         .bind(requested)
@@ -494,9 +500,11 @@ async fn account_stamp(request: &mut RequestTransaction) -> Result<String, ApiEr
     capabilities.sort();
     // Purged rows cannot be reconstructed by the delta reader. Invalidate even
     // a cursor more than one event page behind, without changing the wire format.
+    // Her own Drive and those of her projects, whoever emptied them (`events_drive_purged`).
     let epoch: Option<i64> = sqlx::query_scalar(
-        "SELECT max(id) FROM events WHERE subject=lumen_uid()::text AND kind='drive.purged'
-         AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL",
+        "SELECT max(id) FROM events WHERE kind='drive.purged'
+           AND subject=ANY(ARRAY(SELECT (d).user_id::text FROM (SELECT lumen_data_destinations() AS d) o))
+           AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations()))",
     )
     .fetch_one(request.connection())
     .await?;

@@ -89,7 +89,7 @@ pub async fn collections(
     if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
-    let browser = matches!(tx.session.device, crate::access::Device::Browser);
+    let person = crate::purge::person(&mut tx).await.is_ok();
     let sql = format!(
         "SELECT jsonb_build_object(
             'library',count(*) FILTER(WHERE NOT f.trashed),
@@ -100,7 +100,7 @@ pub async fn collections(
     );
     let counts: SqlJson<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
-        .bind(browser)
+        .bind(person)
         .fetch_one(tx.connection())
         .await?;
     Ok(Json(counts.0))
