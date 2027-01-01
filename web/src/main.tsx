@@ -24,6 +24,7 @@ import { TaskCenter } from "./task-center";
 import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
+import { useLive, type LivePage } from "./live";
 import { openSearch, Search } from "./search";
 import { tr, useLanguage, LanguageSwitch, textsReady, browserLanguage, languageUser } from "./i18n";
 import { NativeSystem } from "./native-apps";
@@ -56,7 +57,7 @@ import {
   Square,
 } from "lucide-react";
 import { changeAccount } from "./account-request";
-import { turnBody, api, csrf, serverConfigured, setCsrf, Profile, Task } from "./api";
+import { startTurn, turnBody, api, csrf, serverConfigured, setCsrf, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
 import type { Shared } from "./chat-outbox";
 import { forgetBrowser, renewBrowser } from "./web-push";
@@ -1093,10 +1094,10 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      const t = await api<Task>("/tasks", {
-        ...turnBody(prompt.trim() || tr("Meine Notizen im Überblick"), attachments, parent_id, persona_choice, kind),
-        idempotency_key: crypto.randomUUID(),
-      });
+      const t = await startTurn(
+        turnBody(prompt.trim() || tr("Meine Notizen im Überblick"), attachments, parent_id, persona_choice, kind),
+        crypto.randomUUID(),
+      );
       if (version === conversationVersionRef.current) {
         setPrompt("");
         setAttachments([]);
@@ -1399,6 +1400,10 @@ function App() {
                 say={say}
                 label={tr("Nachricht senden")}
                 submit={(choice) => submit("assistant", selected?.id, choice)}
+                live={page === "conversations" ? {
+                  task: selected,
+                  turn: (task, attached) => { setSelected(task); if (attached) setAttachments([]); void refresh(); },
+                } : undefined}
               />
               {matches.length > 0 && (
                 <div
@@ -1694,6 +1699,7 @@ function Composer({
   stop,
   say,
   submit,
+  live,
 }: {
   label?: string;
   parent?: string;
@@ -1711,6 +1717,8 @@ function Composer({
   /** Present while the run takes messages as it works. */
   say?: (text: string) => Promise<boolean>;
   submit: (choice: string) => void;
+  /** Talking live, at the conversation's input while that page is shown. */
+  live?: LivePage;
 }) {
   const stopLabel = tr(waiting ? "Auftrag abbrechen" : "Antwort stoppen");
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -1738,6 +1746,12 @@ function Composer({
   const [saying, setSaying] = useState(false);
   const written = useRef(prompt);
   written.current = prompt;
+  const talk = useLive(live && {
+    ...live,
+    attachments: projectContext ? [] : attachments,
+    persona: personaChoice,
+    draft: words => setPrompt(written.current ? written.current + "\n" + words : words),
+  }, voiceBusy);
   const send = () => {
     const text = prompt.trim();
     if (busy || voiceBusy || saying || !text) return;
@@ -1753,6 +1767,7 @@ function Composer({
   return (
     <>
       {projectContext&&<p className="muted">{tr("Projektgespräch")}: {projectContext.title}</p>}
+      {talk.bar}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -1790,7 +1805,8 @@ function Composer({
           persona={personaChoice}
           attachments={projectContext?[]:attachments}
           parent={parent}
-          disabled={busy || active}
+          // Diktieren and talking live never record at the same time.
+          disabled={busy || active || talk.on}
           onBusy={setVoiceBusy}
           onText={(text) => {
             setPrompt((prompt ? prompt + "\n" : "") + text);
@@ -1801,6 +1817,7 @@ function Composer({
             );
           }}
         />
+        {talk.button}
         {active && <button
           className={say ? "send composer-stop" : "send"}
           type="button"

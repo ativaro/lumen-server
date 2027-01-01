@@ -342,7 +342,9 @@ pub(crate) async fn selected_rows(
          'infrastructure_plans',(SELECT coalesce(jsonb_agg(p.id ORDER BY p.created,p.id),'[]'::jsonb)
                                  FROM infrastructure_proposals p WHERE t.state='waiting_approval' AND p.task_id=t.id AND p.user_id=lumen_uid()
                                  AND p.state='pending' AND p.expires>clock_timestamp() AND p.task_generation=t.generation),
-         'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp())"
+         'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp()),
+         'read_by_chat',EXISTS(SELECT 1 FROM tasks q JOIN chat_runs c ON c.task_id=q.id AND c.message_id IS NOT NULL
+                               WHERE q.conversation_id=t.conversation_id)"
         )
     } else {
         ""

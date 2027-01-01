@@ -160,3 +160,14 @@ def test_image_keys_are_retained_only_for_the_same_provider_or_explicit_main_cop
     reply = client.post("/api/provider/vision/models", headers=headers, json={})
     assert reply.status_code == 400
     assert engine.load_config(user["id"]) == before
+
+
+def test_a_connection_with_the_main_access_takes_no_live_voice_along(runtime):
+    client, _ = runtime
+    owner, user = setup()
+    live = dict(provider="openai", api_key="private-live-key", model="openai/gpt-live-1.2", base_url="")
+    engine.store_provider(user["id"], dict(engine.load_config(user["id"]), live=live))
+    reply = client.put("/api/provider/vision", headers=auth(owner), json=dict(model="shared", use_main=True))
+    assert reply.status_code == 200, reply.text
+    cfg = engine.load_config(user["id"])
+    assert cfg["live"] == live and "live" not in cfg["vision"]

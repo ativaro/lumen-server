@@ -79,8 +79,6 @@ If even the notice would exceed the limit it goes to standard error. Printed tex
 still fails the import. If recognition pushes the result over the limit, import requests
 a smaller text budget and reuses the cached recognition with the new plan.
 Positioned words, ordinary page images, translation spans and PDF export do not use the form text.
-The private index check `blocks pdf-forms` reports only whether the PDF has widgets or XFA.
-It reads the structure without decoding page content or running recognition.
 
 Office files give located paragraphs, table rows, cells and slide text, then the text
 recognised in embedded pictures. Desktop search uses the same text, with formatted Excel

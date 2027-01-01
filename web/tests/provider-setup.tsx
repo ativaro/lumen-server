@@ -10,7 +10,7 @@ import "../src/panorama.css";
 import "../src/settings.css";
 
 const vision={provider:"",base_url:"",model:"",has_key:false,configured:false};
-const blank={provider:"",base_url:"",model:"",model_name:"",has_key:false,configured:false,verified_at:null as string|null,vision,fallback:vision};
+const blank={provider:"",base_url:"",model:"",model_name:"",has_key:false,configured:false,verified_at:null as string|null,vision,fallback:vision,live:{...vision,consent:false}};
 const scenarios={
   empty:blank,
   legacy:{...blank,provider:"opencode",model:"opencode/fixture-zero",model_name:"Saved model",verified_at:"2026-11-04T12:00:00Z"},
@@ -92,6 +92,13 @@ window.fetch=async(input,init={})=>{
     const provider=body.use_main?current.provider:body.provider;
     current={...current,fallback:body.model?{provider,base_url:body.base_url??"",model:`${provider}/${body.model.replace(provider+"/","")}`,has_key:true,configured:true,own_model:provider==="local"?learned:undefined}:vision};
     data=current.fallback;
+  } else if(path==="/api/provider/live"&&method==="PUT"){
+    const provider=body.use_main?current.provider:body.provider;
+    current={...current,live:body.model?{provider,base_url:body.base_url??"",model:`${provider}/${body.model}`,has_key:true,configured:true,consent:false}:{...vision,consent:false}};
+    data=current.live;
+  } else if(path==="/api/live/consent"&&method==="PUT"){
+    current={...current,live:{...current.live,consent:body.agree}};
+    data=current.live;
   } else throw Error("Unexpected synthetic provider API route");
   return new Response(JSON.stringify(data),{headers:{"Content-Type":"application/json"}});
 };

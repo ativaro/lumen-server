@@ -7,7 +7,7 @@ import { Mic, Square, X, LoaderCircle } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
 import { api, csrf, isWoken, turnBody, waitsForPart, type Task } from "./api";
 import { RunCards } from "./run-cards";
-import { stepsOf } from "./task-steps";
+import { undecided } from "./task-steps";
 import { gone } from "./read-requests";
 import { recordAudio, pcmWav } from "./audio";
 import { uiLanguage, tr } from "./i18n";
@@ -285,11 +285,6 @@ export function Dictation({
     }
     if (mounted.current && !cancelled.current) setPhase("waiting");
   }
-  /** Whether a step of this run still waits for her click, or with `made` is being made after it (`acts`). */
-  const undecided = async (id: string, made = false) =>
-    (await stepsOf<{ task_id: string; state: string; can_decide?: boolean }>([id])).some(
-      (step) => step.task_id === id && (step.can_decide || (made && step.state === "executing")),
-    );
   const pause = () => new Promise((resolve) => setTimeout(resolve, 700));
   /** One spoken turn, and after her permission to a step the turn that tells what became of it (`wake::allowed`). */
   async function converse(prompt: string) {

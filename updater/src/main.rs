@@ -183,12 +183,18 @@ async fn answer(runtime: &Arc<Runtime>, request: Request) -> Value {
         };
     }
     if matches!(request, Request::Status) {
-        json!({"ok": true, "data": runtime.status()})
-    } else if runtime.state.lock().unwrap().phase == "recovery_failed" {
+        return json!({"ok": true, "data": runtime.status()});
+    }
+    // The caller waits ten seconds. Waiting for the operation and looking at what runs share this time: the service's
+    // own look every minute holds the operation for a moment and turns no click away, and a way back the caller heard
+    // no answer about must not begin behind its back.
+    let until = tokio::time::Instant::now() + runtime.minute / 8;
+    let free = tokio::time::timeout_at(until, runtime.operation.clone().lock_owned()).await;
+    // Asked after the wait: what held the operation may just have ended there.
+    if runtime.state.lock().unwrap().phase == "recovery_failed" {
         json!({"ok": false, "error": "Zuerst die Wiederherstellung am Host abschließen."})
-    } else if let Ok(guard) = runtime.operation.clone().try_lock_owned() {
-        // The caller waits ten seconds. A way back it heard no answer about must not begin behind its back.
-        let look = tokio::time::timeout(runtime.minute / 8, runtime.observe()).await;
+    } else if let Ok(guard) = free {
+        let look = tokio::time::timeout_at(until, runtime.observe()).await;
         let late = look.is_err();
         let seen = look.ok().flatten();
         if runtime.pending() {
@@ -1181,6 +1187,62 @@ mod tests {
         assert_eq!(runtime.status()["busy"], true);
         worker.abort();
         let _ = worker.await;
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    /// A click that meets the service's own look every minute waits for it. Behind an operation that goes on it is
+    /// turned away within the ten seconds its caller waits, and nothing of it happens afterwards.
+    #[tokio::test]
+    async fn a_click_waits_for_the_look_and_is_turned_away_behind_an_operation() {
+        let mut runtime = data_folder("click-waits", 1);
+        // A click waits an eighth of a minute, here one second.
+        Arc::get_mut(&mut runtime).unwrap().minute = Duration::from_secs(8);
+        let click = |mode| Request::Policy {
+            mode,
+            hour: 3,
+            zone: None,
+        };
+        let mode = || runtime.state.lock().unwrap().mode.clone();
+        let look = runtime.operation.clone().lock_owned().await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(look);
+        });
+        let answered = answer(&runtime, click(Mode::Automatic)).await;
+        assert_eq!(answered["ok"], true, "{answered}");
+        assert!(mode() == Mode::Automatic);
+        let operation = runtime.operation.clone().lock_owned().await;
+        let began = std::time::Instant::now();
+        let refused = tokio::spawn({
+            let (runtime, request) = (runtime.clone(), click(Mode::Notify));
+            async move { answer(&runtime, request).await }
+        });
+        let status = tokio::time::timeout(
+            Duration::from_millis(500),
+            answer(&runtime, Request::Status),
+        )
+        .await
+        .expect("the status never waits");
+        assert_eq!(status["data"]["busy"], true);
+        let refused = refused.await.unwrap();
+        assert_eq!(refused["error"], "Ein Updatevorgang läuft bereits.");
+        assert!(began.elapsed() < Duration::from_secs(5));
+        drop(operation);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(mode() == Mode::Automatic);
+        // What happened while the click waited counts.
+        let look = runtime.operation.clone().lock_owned().await;
+        let other = runtime.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            other.state.lock().unwrap().phase = "recovery_failed".into();
+            drop(look);
+        });
+        let answered = answer(&runtime, click(Mode::Notify)).await;
+        assert_eq!(
+            answered["error"],
+            "Zuerst die Wiederherstellung am Host abschließen."
+        );
         fs::remove_dir_all(&runtime.root).unwrap();
     }
 

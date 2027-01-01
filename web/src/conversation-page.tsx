@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, isHers, isWoken, mayRerun, stateLabel, takesWords, waitsForPart, waitsForProvider, type Said, type Task } from "./api";
+import { api, isHers, isWoken, mayRerun, sayToRun, startTurn, stateLabel, takesWords, waitsForPart, waitsForProvider, type Said, type Task } from "./api";
 import { isDesktopPresentation, isMobilePresentation, replaceRoute } from "./app-routes";
 import { tr, order } from "./i18n";
 import { InChat } from "./chat-links";
@@ -131,7 +131,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     if (sayKey.current.text !== text) sayKey.current = { text, key: crypto.randomUUID() };
     setError("");
     try {
-      const next = await api<Task>("/tasks/" + id + "/say", { text, key: sayKey.current.key });
+      const next = await sayToRun(id, text, sayKey.current.key);
       sayKey.current = { text: "", key: "" };
       if (selectedId.current !== id) return false;
       select(next);
@@ -146,7 +146,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     const id = selected.id;
     setError("");
     try {
-      const next = await api<Task>("/tasks", { prompt: said.text, parent_id: id, idempotency_key: said.key });
+      const next = await startTurn({ prompt: said.text, parent_id: id }, said.key);
       if (selectedId.current !== id) return;
       if (fileAnswer) fileAnswer(next, said.text); else select(next);
       await refresh();

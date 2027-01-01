@@ -14,6 +14,11 @@ export const DECIDED = "lumen:steps-decided";
 /** Every step of these runs; the list without them is only a page of the newest (`acts::list`). */
 export const stepsOf = <T,>(tasks: string[]) => api<T[]>(`/acts?tasks=${tasks.join()}`);
 
+/** Whether a step of this run still waits for her click, or with `made` is being made after it (`acts`). */
+export const undecided = async (id: string, made = false) =>
+  (await stepsOf<{ task_id: string; state: string; can_decide?: boolean }>([id])).some(
+    step => step.task_id === id && (step.can_decide || (made && step.state === "executing")));
+
 /** The titles of many steps in one line, equal ones once with their number: „Notiz anlegen (500×)“. */
 function titles(rows: Act[]) {
   const all = new Map<string, number>();

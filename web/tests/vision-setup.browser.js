@@ -17,7 +17,7 @@ async page => {
     await page.waitForFunction(()=>window.providerFixture.state().verified.length>0);
   };
   await select('paid');
-  const vision=page.locator('.connection-setup details.connection-advanced').last();
+  const vision=page.locator('.connection-setup details.connection-advanced').filter({has:page.locator('input[list=vision-models]')});
   await vision.locator('summary').click();
   const model=vision.locator('input[list=vision-models]'),apply=vision.locator('button.primary[type=submit]'),cancel=vision.getByRole('button',{name:'Abbrechen',exact:true});
   const start=async()=>{await model.fill('fixture-image');await apply.click();await cancel.waitFor();};

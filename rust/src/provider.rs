@@ -235,9 +235,12 @@ pub(crate) async fn prepare(
     {
         cfg["model_info"] = previous["model_info"].clone();
     }
-    // Her replacement model is a connection of its own and stays until she changes it.
-    if let Some(fallback) = previous.get("fallback") {
-        cfg["fallback"] = fallback.clone();
+    // Her replacement model and her voice for talking live (`live`) are connections of their own and stay until
+    // she changes them.
+    for beside in ["fallback", "live"] {
+        if let Some(kept) = previous.get(beside) {
+            cfg[beside] = kept.clone();
+        }
     }
     Ok(cfg)
 }
@@ -264,6 +267,7 @@ pub async fn get(State(db): State<Database>, headers: HeaderMap) -> Result<Json<
     let approved = approved(&mut tx, &cfg).await?;
     let vision = public_image(&mut tx, &image_config(&cfg)).await?;
     let fallback = public_image(&mut tx, &cfg["fallback"]).await?;
+    let live = crate::live::shown(&mut tx, &cfg).await?;
     // Her computers for the choice of a model, and the ones her saved connections name.
     let named: Vec<uuid::Uuid> = [
         text(&cfg, "base_url"),
@@ -277,7 +281,7 @@ pub async fn get(State(db): State<Database>, headers: HeaderMap) -> Result<Json<
     tx.commit().await?;
     Ok(Json(with_own_model(
         &cfg,
-        json!({"computers":computers,"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":vision,"fallback":fallback,"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
+        json!({"computers":computers,"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":vision,"fallback":fallback,"live":live,"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
     )))
 }
 

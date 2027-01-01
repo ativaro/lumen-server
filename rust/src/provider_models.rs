@@ -382,6 +382,7 @@ impl Probe {
             let cfg = cfg.as_object_mut().unwrap();
             cfg.remove("vision");
             cfg.remove("fallback");
+            cfg.remove("live");
         }
         tx.commit().await?;
         let active = Active::new(user)?;

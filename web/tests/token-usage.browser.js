@@ -22,7 +22,7 @@ async (page, screenshot, theme) => {
     const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});
     if (path === "/events/stream") return route.fulfill({contentType: "text/event-stream", body: ": fixture\n\n"});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Token QA", admin: false, csrf: "synthetic"}, can_create: true});
-    if (path === "/provider") return send({provider: "opencode", model: "opencode/claude-fixture", vision, fallback: vision, has_key: true, base_url: "", model_name: "Claude Fixture", verified_at: "2026-11-04T12:00:00Z", configured: true});
+    if (path === "/provider") return send({provider: "opencode", model: "opencode/claude-fixture", vision, fallback: vision, live: {...vision, consent: false}, has_key: true, base_url: "", model_name: "Claude Fixture", verified_at: "2026-11-04T12:00:00Z", configured: true});
     if (path === "/token-usage") return send(usage);
     if (path === "/files-storage") return send({files: 3.2e9, application: 4.1e8, knowledge: 2e7, cache: 9e8, backups: 6e9, backups_complete: true});
     if (path === "/tasks/" + id) return send(refused);

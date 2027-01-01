@@ -11,6 +11,10 @@ from photo_fixtures import shared_library
 from purge_search import leftovers
 from test_auth import account
 from test_bookmarks import page, saved
+from test_chat import group, ok, texts
+from test_chat_lumen import asks, person, turns
+from test_run_continuity import folder, keep
+from test_taskexec_tools import call, value
 
 WORDS = ("zebraaddress", "zebraname", "zebrasentence")
 
@@ -146,6 +150,52 @@ def test_a_run_goes_on_once_the_clock_closed_the_question_about_a_deleted_thing(
         assert db.execute(call, (task["id"], about_other)).fetchone()["decision_state"] == "expired"
         state = db.execute("SELECT state,generation FROM tasks WHERE id=%s", (task["id"],)).fetchone()
         assert (state["state"], state["generation"]) == (("waiting_approval", 1) if other_question else ("queued", 2))
+
+
+def test_a_run_that_still_writes_as_its_thing_is_deleted_goes_on_and_hears_it(monkeypatch, tmp_path):
+    """The clock comes by while the run that asked is still writing. It leaves the question for the run to wait on, so
+    that the next tick closes it and wakes the run."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, ben = person("Anna"), person("Ben")
+    chat = group(anna, ben)
+    note = anna.client.post("/api/documents", json=dict(title="zebraaddress", body="words", ai_allowed=True)).json()
+    ok(asks(anna, chat, "@Lumen sag allen, dass es um acht losgeht"))
+    identity = turns(anna)[-1]["id"]
+    prompts = []
+
+    def model(turn, *_):
+        prompts.append(turn["prompt"])
+        if len(prompts) > 1:
+            return "Weiter."
+        assert value(call(turn["_native"], "lumen_chat_write", dict(chat=chat, text="Um acht geht es los."), 2))["sent"] is False
+        with connection() as db:
+            # The question names the note.
+            db.execute("UPDATE assistant_tool_calls SET arguments=arguments||jsonb_build_object('document_id',%s::text) "
+                       "WHERE task_id=%s", (note["id"], identity))
+        assert anna.client.delete("/api/documents/" + note["id"], params=dict(revision=1)).status_code == 200
+        binned_and_purged(anna.client, "notes")
+        native_worker.step("requests")
+        return "Vorbereitet."
+
+    monkeypatch.setattr(native_worker, "respond", model)
+    native_worker.execute(identity)
+    with connection() as db:
+        # Nothing is asked of her any more, so nothing is said to her.
+        assert db.execute("SELECT title FROM notifications WHERE source_key='task-approval:'||%s::text",
+                          (identity,)).fetchall() == []
+    native_worker.step("requests")
+    native_worker.step("subtasks")
+    with connection() as db:
+        asked = db.execute("SELECT decision_state FROM assistant_tool_calls WHERE task_id=%s", (identity,)).fetchone()
+    task = turns(anna)[-1]
+    assert (task["state"], task["generation"], asked["decision_state"]) == ("queued", 2, "expired")
+    keep(folder(tmp_path, anna.account, identity))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    native_worker.execute(identity, generation=2)
+    assert "the question was closed: what it was about has been deleted for good" in prompts[1], prompts
+    assert turns(anna)[-1]["state"] == "completed"
+    assert "Um acht geht es los." not in texts(ben, chat)
 
 
 def test_what_a_member_read_of_a_shared_note_goes_with_it():

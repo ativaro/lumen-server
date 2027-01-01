@@ -392,10 +392,6 @@ fn has_widgets(doc: &Document) -> bool {
     })
 }
 
-pub(super) fn present(doc: &Document) -> bool {
-    xfa(doc) || has_widgets(doc)
-}
-
 pub(super) fn section(doc: &Document, index: usize) -> String {
     if index == 0 && xfa(doc) && !has_widgets(doc) {
         return "Lumen cannot read the fields in this XFA form.".into();

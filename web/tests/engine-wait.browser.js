@@ -73,7 +73,7 @@ async (page, screenshot) => {
     await page.getByRole('combobox', { name: 'Fixture', exact: true }).selectOption('paid');
     await page.waitForFunction(() => window.providerFixture.state().verified.length > 0);
     await page.evaluate(() => window.providerFixture.engine({ cause: 'github' }));
-    const vision = page.locator('.connection-setup details.connection-advanced').last();
+    const vision = page.locator('.connection-setup details.connection-advanced').filter({has:page.locator('input[list=vision-models]')});
     await vision.locator('summary').click();
     const load = vision.getByRole('button', { name: 'Modelle laden', exact: true }), model = vision.locator('input[list=vision-models]');
     await load.click();

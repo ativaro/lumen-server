@@ -1171,11 +1171,6 @@ fn blocks(
     let mut input = input()?;
     match format {
         "text" => plain_text(&mut input, out),
-        // Private index probe. No page content, appearance, image or OCR is read.
-        "pdf-forms" => {
-            let fields = forms::present(&pdf(&mut input)?);
-            line(out, &format!("{{\"info\": {{\"fields\": {fields}}}}}"))
-        }
         "pdf" => pdf_blocks(&mut input, scratch, first, languages, out),
         "image" => match seen(&mut input, scratch, languages)? {
             Some(text) => block(out, &text, "{\"image\": 1}", "ocr"),

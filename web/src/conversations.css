@@ -260,3 +260,19 @@
 .conversation-composer .dictation-panel { max-height: min(720px, max(280px, calc(100dvh - 310px))); }
 /* The head stays while the panel scrolls down to a card. */
 .conversation-composer .dictation-panel .panel-heading { position: sticky; top: -20px; z-index: 1; margin: -20px -20px 0; padding: 20px 20px 8px; background: var(--surface); }
+
+/* Talking live (live.tsx): a narrow bar above the input. */
+.live-bar { margin: 0 0 8px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; }
+.live-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-head .live-state { margin: 0; font-size: 14px; font-weight: 600; }
+.live-head .live-state:not(.error) { color: var(--text); }
+.live-time { order: 1; flex-basis: 100%; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.live-actions { display: flex; gap: 8px; margin-left: auto; }
+.live-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 36px; min-width: 36px; padding: 6px 12px; }
+.panorama .live-bar button[aria-pressed=true], .panorama .composer .live-button[aria-pressed=true] { background: var(--soft); border-color: var(--accent); color: var(--accent); }
+.composer .live-button { border-radius: calc(var(--radius) * .7); }
+.live-caption, .live-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.live-note { color: var(--muted); font-size: 12px; }
+@media (max-width: 760px) {
+  .live-bar button, .composer .live-button { min-height: 44px; min-width: 44px; }
+}

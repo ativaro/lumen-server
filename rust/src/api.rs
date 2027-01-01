@@ -1261,6 +1261,12 @@ pub fn router(database: Database) -> Router {
             "/api/provider/fallback/models",
             axum::routing::post(crate::provider_models::beside),
         )
+        .route("/api/provider/live", axum::routing::put(crate::live::save))
+        .route(
+            "/api/live/consent",
+            axum::routing::put(crate::live::consent),
+        )
+        .route("/api/live", axum::routing::post(crate::live::open))
         .route(
             "/api/provider/setup",
             axum::routing::post(crate::provider_models::setup),

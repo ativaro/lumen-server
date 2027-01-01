@@ -270,12 +270,16 @@ def test_native_model_query_without_connection_never_starts_engine(runtime):
 def test_native_setup_takes_the_first_model_and_saves_after_success(runtime):
     client, root = runtime
     owner, user = configured()
+    # Her voice for talking live is a connection of its own and stays.
+    live = dict(provider="openai", api_key="synthetic-live-key", model="openai/gpt-live-1.2", base_url="", consent=True)
+    engine.store_provider(user["id"], dict(engine.load_config(user["id"]), live=live))
     response = client.post("/api/provider/setup", headers=auth(owner), json={"provider": "second", "api_key": "candidate-only"})
     assert response.status_code == 200, response.text
     assert response.json()["model"] == {"id": "second/one", "name": "First model", "provider": "second", "free": True}
     stored = engine.load_config(user["id"])
     assert stored["provider"] == "second" and stored["model"] == "second/one"
     assert stored["model_name"] == "First model" and stored["verified_at"]
+    assert stored["live"] == live
     assert "candidate-only" not in response.text
     assert not list(root.rglob("pid"))
 

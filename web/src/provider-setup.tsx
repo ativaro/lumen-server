@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import {BesideSetup, type ImageConnection} from "./vision-setup";
+import {LiveSetup, type LiveConnection} from "./live-setup";
 import { engineReady } from "./engine-program";
 import {providers, choiceOf, localAddress, isAddress, originOf} from "./provider-options";
 import {ProviderKeyHint, AddressApproval, PlaintextNote, notApproved} from "./provider-approval-hint";
@@ -19,6 +20,7 @@ type Connection = {
   model: string;
   vision: ImageConnection;
   fallback: ImageConnection;
+  live: LiveConnection;
   model_name: string;
   base_url: string;
   /** False once the administration withdrew the saved address: the connection no longer works. */
@@ -772,6 +774,7 @@ export function ProviderSetup({
       {saved&&<>
         <BesideSetup part="fallback" computers={computers} connection={saved} suggestions={models} admin={admin} approve={approve} offered={[offered]} offers={setSpare} origins={origins} changed={fallback=>setSaved(value=>value?{...value,fallback}:value)}/>
         <BesideSetup part="vision" computers={computers} connection={saved} admin={admin} approve={approve} offered={[offered, spare]} origins={origins} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>
+        <LiveSetup connection={saved} admin={admin} approve={approve} changed={live=>setSaved(value=>value?{...value,live}:value)}/>
       </>}
     </section>
   );

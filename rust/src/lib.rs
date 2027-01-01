@@ -151,6 +151,7 @@ mod inbox_sync_job;
 mod inbox_task_tool;
 pub mod inbox_tasks;
 pub mod inbox_templates;
+pub mod live; // live talking: her voice provider and the session it opens for her browser
 mod livekit;
 pub mod mail_actions;
 mod mail_body;

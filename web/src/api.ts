@@ -171,6 +171,8 @@ export type TaskSources = {
 
 export type Task = {
   said?: Said[];
+  /** A chat reads along in this conversation: no talking live here (the full row only). */
+  read_by_chat?: boolean;
   engine_trace?: {
     /** How often the server took the run back after its worker was gone, to go on with it. */
     resume?: { count?: number };
@@ -244,6 +246,11 @@ export const turnBody = (prompt: string, attachments: { id: string; kind: string
   ...(parent_id ? { parent_id } : {}),
   ...(persona_choice !== undefined ? { persona_choice } : {}),
 });
+/** The two ways what she asks reaches Lumen, typed or spoken: a new turn (`POST /tasks`) and a message to the run that
+ *  works (`POST /tasks/{id}/say`). The same `key` again is the same turn or message. */
+export const startTurn = (body: ReturnType<typeof turnBody> | { prompt: string; parent_id: string }, key: string) =>
+  api<Task>("/tasks", { ...body, idempotency_key: key });
+export const sayToRun = (id: string, text: string, key: string) => api<Task>("/tasks/" + id + "/say", { text, key });
 /** A turn Lumen started itself: its text is Lumen's, never shown as the person's words. */
 export const isWoken = (task: Pick<Task, "woken" | "engine_trace">) => !!(task.woken || task.engine_trace?.woken);
 export const states: Record<string, string> = {

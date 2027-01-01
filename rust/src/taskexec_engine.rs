@@ -235,7 +235,8 @@ pub(crate) fn payload(
     Ok(payload)
 }
 
-/// The person's own connection. Her replacement is kept with it (`fallback`) and is no part of it.
+/// The person's own connection. Her replacement (`fallback`) and her voice for talking live (`live`) are kept with
+/// it and are no part of it.
 pub(crate) async fn config(db: &Database, user: Uuid) -> Result<Value, Failure> {
     Ok(main_connection(stored(db, user).await?))
 }
@@ -254,6 +255,7 @@ async fn stored(db: &Database, user: Uuid) -> Result<Value, Failure> {
 fn main_connection(mut saved: Value) -> Value {
     if let Some(saved) = saved.as_object_mut() {
         saved.remove("fallback");
+        saved.remove("live");
     }
     saved
 }
@@ -2647,6 +2649,27 @@ pub(crate) async fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_connections_kept_beside_are_no_part_of_the_one_a_run_works_with() {
+        let saved = json!({"provider":"openai","vision":{},"fallback":{},"live":{"api_key":"k"}});
+        assert_eq!(
+            main_connection(saved),
+            json!({"provider":"openai","vision":{}})
+        );
+    }
+
+    #[test]
+    fn the_voice_for_talking_live_is_asked_at_the_providers_own_address() {
+        // The voice model is free text (`live`), so the model lists need not know it.
+        for model in ["gpt-live-1.2", "gpt-live-1.1", "gpt-live-of-tomorrow"] {
+            let live = json!({"provider":"openai","model":format!("openai/{model}"),"api_key":"k","base_url":""});
+            let Ok((_, upstream)) = endpoint(Uuid::nil(), &live, "openai", model) else {
+                panic!("no address for {model}")
+            };
+            assert_eq!(upstream.base_url, "https://api.openai.com/v1", "{model}");
+        }
+    }
 
     #[test]
     fn a_request_too_long_for_the_model_says_so() {

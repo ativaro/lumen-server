@@ -154,7 +154,7 @@ async page => {
   await choose('local');
   assert(await badge()==='Antwort geprüft','The open page of a person who is no administrator shows the working connection');
   // What she is typing meanwhile stays: looking again that finds nothing new changes nothing on the page.
-  const vision=page.locator('.connection-setup details.connection-advanced').last(),imageModel=vision.locator('input[list=vision-models]'),key=form.getByLabel('API-Schlüssel',{exact:true});
+  const vision=page.locator('.connection-setup details.connection-advanced').filter({has:page.locator('input[list=vision-models]')}),imageModel=vision.locator('input[list=vision-models]'),key=form.getByLabel('API-Schlüssel',{exact:true});
   await vision.locator('summary').click();
   await imageModel.fill('gerade-getippt');
   await key.fill('gerade-getippt');

@@ -3,17 +3,17 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/document-core",
-    "revision": "1bbbb22b8615effd0501296063afb1a48b80d929"
+    "revision": "d2d7ae46857b163c8f1dd64a80fd69a75f2f36d6"
   },
   "files": {
     "Cargo.lock": "cf127eaff99186fc2b71cd1b1b79392dd50c9c5c870e97703f6de73dc913ee56",
     "Cargo.toml": "daecc1c14686383aa1b219a3b7d8aaca1407e260249023b11c9c07cd5a7e108c",
-    "README.md": "c0ffa78a081de248a51e05a58d64a6e4bf6f9d36e60e137ab8168f134982816a",
+    "README.md": "cf48f15a8a53eae0558d2c6ed8a8b6a296fae9f4c79969450a708360bc8fb79e",
     "src/archive.rs": "d061a61ca29a8403a7f094d411a294093d5982d6cb1dd1960459323f98376ab8",
     "src/archive/create.rs": "f6de7492c4fcd3b7636a82ae8cc636ed6663d4dfa51140a7f2603e1650f79e83",
     "src/archive/create/tests.rs": "c9c643d154e18e096f25f8d3f354d4d5c841b81e473564485e38b488ad8f2e83",
-    "src/blocks.rs": "57718b5a2bdb4eb1bc702181f58bfdbb4ff0d331ea78796deae83580d2d080f0",
-    "src/blocks/forms.rs": "71d80c45020c360f822ff9771af97c93ceada86754dae4b74e43a2811edb3f7d",
+    "src/blocks.rs": "842c82435dc5a180b5a5254e296fa83bbcd6f78ec44e6e090b880ffa7b49a3e5",
+    "src/blocks/forms.rs": "338e5f9f7ee102cddb93646b7dc03db8c31c9a8fa0f7038d863ed061186b9a6f",
     "src/calculator.rs": "314fada77ce3face0f1e2dc2b7459c9721d7927a3356ea7198f23a72d4beb52c",
     "src/cells.rs": "fec5ad243606931cb739a386cfe3f58affad30ca7eec23349f9bca4099324d1b",
     "src/create.rs": "bb005bc01086b482f8363a26eb0b65baa1e749de5c7695a6081080f57f091856",
